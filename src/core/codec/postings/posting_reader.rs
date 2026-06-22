@@ -340,6 +340,26 @@ pub enum EncodeType {
     FULL,
 }
 
+#[inline]
+fn full_block_doc(base_doc: DocId, block_index: i32) -> DocId {
+    base_doc + block_index + 1
+}
+
+#[inline]
+fn full_block_advance_index(base_doc: DocId, doc_buffer_upto: i32, target: DocId) -> Option<i32> {
+    let first_buffered_doc = full_block_doc(base_doc, doc_buffer_upto);
+    if target <= first_buffered_doc {
+        return Some(doc_buffer_upto);
+    }
+
+    let target_index = target - base_doc - 1;
+    if target_index >= BLOCK_SIZE {
+        None
+    } else {
+        Some(target_index)
+    }
+}
+
 struct BlockDocIterator {
     encoded: [u8; MAX_ENCODED_SIZE],
 
@@ -632,9 +652,7 @@ impl DocIterator for BlockDocIterator {
                 doc
             }
 
-            _ => {
-                unimplemented!();
-            }
+            EncodeType::FULL => full_block_doc(self.ef_base_doc, self.doc_buffer_upto),
         };
 
         self.accum = self.doc;
@@ -778,8 +796,22 @@ impl DocIterator for BlockDocIterator {
                 self.accum
             }
 
-            _ => {
-                unimplemented!();
+            EncodeType::FULL => {
+                let block_index = match full_block_advance_index(
+                    self.ef_base_doc,
+                    self.doc_buffer_upto,
+                    target,
+                ) {
+                    Some(block_index) => block_index,
+                    None => {
+                        self.doc = NO_MORE_DOCS;
+                        return Ok(NO_MORE_DOCS);
+                    }
+                };
+                self.doc_buffer_upto = block_index;
+                self.doc_upto = self.ef_base_total + self.doc_buffer_upto + 1;
+                self.accum = full_block_doc(self.ef_base_doc, block_index);
+                self.accum
             }
         };
 
@@ -1420,9 +1452,7 @@ impl DocIterator for BlockPostingIterator {
                 doc
             }
 
-            _ => {
-                unimplemented!();
-            }
+            EncodeType::FULL => full_block_doc(self.ef_base_doc, self.doc_buffer_upto),
         };
 
         self.accum = self.doc;
@@ -1577,8 +1607,26 @@ impl DocIterator for BlockPostingIterator {
                 self.accum
             }
 
-            _ => {
-                unimplemented!();
+            EncodeType::FULL => {
+                let current_index = match full_block_advance_index(
+                    self.ef_base_doc,
+                    self.doc_buffer_upto,
+                    target,
+                ) {
+                    Some(block_index) => block_index,
+                    None => {
+                        self.doc = NO_MORE_DOCS;
+                        return Ok(NO_MORE_DOCS);
+                    }
+                };
+                for i in self.doc_buffer_upto..=current_index {
+                    self.pos_pending_count += self.freq_buffer[i as usize];
+                }
+                self.freq = self.freq_buffer[current_index as usize];
+                self.doc_buffer_upto = current_index + 1;
+                self.doc_upto = self.ef_base_total + self.doc_buffer_upto;
+                self.accum = full_block_doc(self.ef_base_doc, current_index);
+                self.accum
             }
         };
 
@@ -2165,9 +2213,7 @@ impl DocIterator for EverythingIterator {
                 doc
             }
 
-            _ => {
-                unimplemented!();
-            }
+            EncodeType::FULL => full_block_doc(self.ef_base_doc, self.doc_buffer_upto),
         };
 
         self.accum = self.doc;
@@ -2321,8 +2367,26 @@ impl DocIterator for EverythingIterator {
                 self.accum
             }
 
-            _ => {
-                unimplemented!();
+            EncodeType::FULL => {
+                let current_index = match full_block_advance_index(
+                    self.ef_base_doc,
+                    self.doc_buffer_upto,
+                    target,
+                ) {
+                    Some(block_index) => block_index,
+                    None => {
+                        self.doc = NO_MORE_DOCS;
+                        return Ok(NO_MORE_DOCS);
+                    }
+                };
+                for i in self.doc_buffer_upto..=current_index {
+                    self.pos_pending_count += self.freq_buffer[i as usize];
+                }
+                self.freq = self.freq_buffer[current_index as usize];
+                self.doc_buffer_upto = current_index + 1;
+                self.doc_upto = self.ef_base_total + self.doc_buffer_upto;
+                self.accum = full_block_doc(self.ef_base_doc, current_index);
+                self.accum
             }
         };
 
@@ -2474,5 +2538,153 @@ impl DocIterator for Lucene50PostingIterator {
             Lucene50PostingIterEnum::Posting(i) => i.approximate_advance(target),
             Lucene50PostingIterEnum::Everything(i) => i.approximate_advance(target),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::codec::field_infos::FieldInfo;
+    use core::doc::{DocValuesType, IndexOptions};
+    use core::store::io::{DataInput, IndexInput, RAMOutputStream, RandomAccessInput};
+    use core::util::packed::COMPACT;
+    use error::ErrorKind;
+    use std::borrow::Cow;
+    use std::cmp::min;
+    use std::collections::HashMap;
+    use std::io::{self, Read};
+
+    #[derive(Clone)]
+    struct TestIndexInput {
+        data: Vec<u8>,
+        pos: usize,
+    }
+
+    impl TestIndexInput {
+        fn new(data: Vec<u8>) -> Self {
+            Self { data, pos: 0 }
+        }
+    }
+
+    impl Read for TestIndexInput {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let len = min(buf.len(), self.data.len() - self.pos);
+            buf[..len].copy_from_slice(&self.data[self.pos..self.pos + len]);
+            self.pos += len;
+            Ok(len)
+        }
+    }
+
+    impl DataInput for TestIndexInput {}
+
+    impl IndexInput for TestIndexInput {
+        fn clone(&self) -> Result<Box<dyn IndexInput>> {
+            Ok(Box::new(Clone::clone(self)))
+        }
+
+        fn file_pointer(&self) -> i64 {
+            self.pos as i64
+        }
+
+        fn seek(&mut self, pos: i64) -> Result<()> {
+            self.pos = pos as usize;
+            Ok(())
+        }
+
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        fn name(&self) -> &str {
+            "TestIndexInput"
+        }
+
+        fn random_access_slice(
+            &self,
+            _offset: i64,
+            _length: i64,
+        ) -> Result<Box<dyn RandomAccessInput>> {
+            Err(ErrorKind::UnsupportedOperation(Cow::Borrowed(
+                "random access is not needed by these tests",
+            ))
+            .into())
+        }
+    }
+
+    fn test_for_util() -> Result<ForUtil> {
+        let mut out = RAMOutputStream::new(false);
+        ForUtil::with_output(COMPACT, &mut out)
+    }
+
+    fn docs_only_field_info() -> Result<FieldInfo> {
+        FieldInfo::new(
+            "body".to_string(),
+            0,
+            false,
+            false,
+            false,
+            IndexOptions::Docs,
+            DocValuesType::Null,
+            -1,
+            HashMap::new(),
+            0,
+            0,
+        )
+    }
+
+    fn full_block_iterator() -> Result<BlockDocIterator> {
+        let mut state = BlockTermState::new();
+        state.doc_freq = BLOCK_SIZE;
+        state.total_term_freq = i64::from(BLOCK_SIZE);
+
+        let input = TestIndexInput::new(vec![ForUtil::encode_type_to_code(EncodeType::FULL)]);
+        BlockDocIterator::new(
+            Box::new(input),
+            &docs_only_field_info()?,
+            &state,
+            0,
+            test_for_util()?,
+            false,
+        )
+    }
+
+    #[test]
+    fn test_full_block_next_docs() -> Result<()> {
+        let mut iter = full_block_iterator()?;
+
+        assert_eq!(iter.next()?, 0);
+        assert_eq!(iter.freq()?, 1);
+        assert_eq!(iter.next()?, 1);
+
+        for expected in 2..BLOCK_SIZE {
+            assert_eq!(iter.next()?, expected);
+        }
+        assert_eq!(iter.next()?, NO_MORE_DOCS);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_full_block_advance_docs() -> Result<()> {
+        let mut iter = full_block_iterator()?;
+
+        assert_eq!(iter.advance(42)?, 42);
+        assert_eq!(iter.freq()?, 1);
+        assert_eq!(iter.next()?, 43);
+        assert_eq!(iter.advance(BLOCK_SIZE - 1)?, BLOCK_SIZE - 1);
+        assert_eq!(iter.advance(BLOCK_SIZE)?, NO_MORE_DOCS);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_full_block_advance_with_base_doc() -> Result<()> {
+        let mut iter = full_block_iterator()?;
+        iter.accum = 500;
+
+        assert_eq!(iter.advance(507)?, 507);
+        assert_eq!(iter.next()?, 508);
+
+        Ok(())
     }
 }

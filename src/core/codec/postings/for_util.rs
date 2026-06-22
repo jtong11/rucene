@@ -366,6 +366,10 @@ impl ForUtil {
                 doc_bits.resize((num_longs << 6) as usize);
                 EliasFanoEncoder::read_data2(&mut doc_bits.bits, doc_in)?;
             }
+            EncodeType::FULL => {
+                // Dense blocks are implied by the marker: doc ids are
+                // base_doc+1..base_doc+BLOCK_SIZE.
+            }
             _ => {}
         }
         Ok(())
