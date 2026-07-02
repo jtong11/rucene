@@ -48,7 +48,7 @@ checksum = "707b586e0e2f247cbde68cdd2c3ce69ea7b7be43e1c5b426e37c9319c4b9838e"
 dependencies = [
  "addr2line",
  "cfg-if 1.0.0",
- "libc 0.2.45",
+ "libc",
  "miniz_oxide",
  "object",
  "rustc-demangle",
@@ -114,7 +114,7 @@ version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9af7c487bb99c929ba2715b1a3a7bf45f5062bf5b6eae5d32b292a96c5865172"
 dependencies = [
- "rand 0.3.0",
+ "rand 0.3.23",
 ]
 
 [[package]]
@@ -126,7 +126,7 @@ dependencies = [
  "bit-set",
  "chan",
  "lazy_static 0.2.0",
- "libc 0.2.45",
+ "libc",
 ]
 
 [[package]]
@@ -301,7 +301,7 @@ version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37847f133aae7acf82bb9577ccd8bda241df836787642654286e79679826a54b"
 dependencies = [
- "libc 0.2.45",
+ "libc",
  "miniz-sys",
 ]
 
@@ -372,24 +372,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2b2cedc8d50557005b2a6bb62e0f56b00f1aaaa2c4d3c67e9fe538b0c33d368"
-
-[[package]]
-name = "libc"
 version = "0.2.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2d2857ec59fadc0773853c664d2d18e7198e83883e7060b63c924cb077bd5c74"
-
-[[package]]
-name = "log"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b2b224ebf7a4745d17092755d196ea731205e68d6d8e9987015131434725594"
-dependencies = [
- "libc 0.1.1",
-]
 
 [[package]]
 name = "log"
@@ -412,7 +397,7 @@ version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d6a28668369c3a29b9993a59a8f65947b74e19a7914cb925273dbd97077c69f"
 dependencies = [
- "libc 0.2.45",
+ "libc",
 ]
 
 [[package]]
@@ -421,7 +406,7 @@ version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7492849298f0731c393b1f34ce03a7c84c00bead2e7057db9342907c8fdcae28"
 dependencies = [
- "libc 0.2.45",
+ "libc",
 ]
 
 [[package]]
@@ -431,7 +416,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1593a4c81566ec131e1df1bb7c5822e47cec15ffb4fc58cd0e154625b2986d9"
 dependencies = [
  "kernel32-sys",
- "libc 0.2.45",
+ "libc",
  "winapi 0.2.4",
 ]
 
@@ -457,7 +442,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d1f4d337a01c32e1f2122510fed46393d53ca35a7f429cb0450abaedfa3ed54"
 dependencies = [
  "gcc",
- "libc 0.2.45",
+ "libc",
 ]
 
 [[package]]
@@ -496,7 +481,7 @@ version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a23f0ed30a54abaa0c7e83b1d2d87ada7c3c23078d1d87815af3e3b6385fbba"
 dependencies = [
- "libc 0.2.45",
+ "libc",
 ]
 
 [[package]]
@@ -519,12 +504,12 @@ checksum = "9f0fc799e40f2a2c2be239825b30b686f1bd1d2e0e3d5e943b14c1380db49acf"
 
 [[package]]
 name = "rand"
-version = "0.3.0"
+version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cf4775b9343739293be5509eace6b92934f960eee13f499c4aef2fd6264e0be"
+checksum = "64ac302d8f83c0c1974bf758f6b041c6c8ada916fbb44a609158ca8b064cc76c"
 dependencies = [
- "libc 0.1.1",
- "log 0.3.0",
+ "libc",
+ "rand 0.4.1",
 ]
 
 [[package]]
@@ -534,7 +519,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d5f78082e6a6d042862611e9640cf20776185fee506cf6cf67e93c6225cee31"
 dependencies = [
  "fuchsia-zircon",
- "libc 0.2.45",
+ "libc",
 ]
 
 [[package]]
@@ -545,7 +530,7 @@ checksum = "c618c47cd3ebd209790115ab837de41425723956ad3ce2e6a7f09890947cacb9"
 dependencies = [
  "cloudabi",
  "fuchsia-cprng",
- "libc 0.2.45",
+ "libc",
  "rand_core 0.3.0",
  "winapi 0.3.0",
 ]
@@ -557,7 +542,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1b17b5f684cbbe4187c49b658353766e369278a66ecde6aa2cd13cf663177f9b"
 dependencies = [
  "autocfg",
- "libc 0.2.45",
+ "libc",
  "rand_chacha",
  "rand_core 0.3.0",
  "rand_hc",
@@ -622,7 +607,7 @@ checksum = "b7c690732391ae0abafced5015ffb53656abfaec61b342290e5eb56b286a679d"
 dependencies = [
  "cloudabi",
  "fuchsia-cprng",
- "libc 0.2.45",
+ "libc",
  "rand_core 0.4.0",
  "rdrand",
  "winapi 0.3.0",
@@ -706,7 +691,7 @@ dependencies = [
  "fasthash",
  "flate2",
  "lazy_static 1.1.0",
- "log 0.4.0",
+ "log",
  "memmap",
  "num-traits 0.2.0",
  "num_cpus",
@@ -841,7 +826,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7dc4738f2e68ed2855de5ac9cdbe05c9216773ecde4739b2f095002ab03a13ef"
 dependencies = [
  "cfg-if 0.1.2",
- "libc 0.2.45",
+ "libc",
  "rand 0.6.2",
  "redox_syscall",
  "remove_dir_all",
@@ -854,7 +839,7 @@ version = "3.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7fbf4c9d56b320106cd64fd024dadfa0be7cb4706725fc44a7d7ce952d820c1"
 dependencies = [
- "libc 0.2.45",
+ "libc",
  "redox_syscall",
  "winapi 0.3.0",
 ]
