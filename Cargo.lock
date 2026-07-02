@@ -277,9 +277,9 @@ dependencies = [
 
 [[package]]
 name = "fasthash"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b53a9993c9a82db781c2e96392d2ddf85b371c6d539c827a58f71eba006d658"
+checksum = "ce56b715df3559085323d0a6724eccfd52994ac5abac9e9ffc6093853163f3bb"
 dependencies = [
  "fasthash-sys",
  "seahash",
@@ -288,9 +288,9 @@ dependencies = [
 
 [[package]]
 name = "fasthash-sys"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5112f1100d88f909cb296df7fb8dc53ec40411dd7c6bf1d333f70c1d0b118640"
+checksum = "b6de941abfe2e715cdd34009d90546f850597eb69ca628ddfbf616e53dda28f8"
 dependencies = [
  "gcc",
 ]
