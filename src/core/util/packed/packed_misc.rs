@@ -290,7 +290,7 @@ pub fn get_mutable_by_format(
 pub fn max_value(bits_per_value: i32) -> i64 {
     debug_assert!(bits_per_value <= 64);
     if bits_per_value == 64 {
-        i64::max_value()
+        i64::MAX
     } else {
         !(-1i64 << bits_per_value)
     }
@@ -477,7 +477,7 @@ impl FormatAndBits {
         acceptable_overhead_ratio: f32,
     ) -> FormatAndBits {
         let value_count = if value_count == -1 {
-            i32::max_value()
+            i32::MAX
         } else {
             value_count
         };
@@ -531,8 +531,8 @@ impl FormatAndBits {
     }
 }
 
-pub const PACKED8_THREE_BLOCKS_MAX_SIZE: i32 = i32::max_value() / 3;
-pub const PACKED16_THREE_BLOCKS_MAX_SIZE: i32 = i32::max_value() / 3;
+pub const PACKED8_THREE_BLOCKS_MAX_SIZE: i32 = i32::MAX / 3;
+pub const PACKED16_THREE_BLOCKS_MAX_SIZE: i32 = i32::MAX / 3;
 
 /// A decoder for packed integers.
 pub trait PackedIntDecoder: PackedIntMeta + Send + Sync {
@@ -1237,7 +1237,7 @@ impl Mutable for Packed8ThreeBlocks {
     }
 }
 
-const PACKED_16THREE_MAX_SIZE: i32 = i32::max_value() / 3;
+const PACKED_16THREE_MAX_SIZE: i32 = i32::MAX / 3;
 
 pub struct Packed16ThreeBlocks {
     value_count: usize,
@@ -1374,7 +1374,7 @@ impl Packed64 {
             value_count,
             bits_per_value,
             blocks: vec![0i64; long_count],
-            mask_right: (u64::max_value() << (PACKED64_BLOCK_SIZE - bits_per_value as i32) >> // 无符号右移
+            mask_right: (u64::MAX << (PACKED64_BLOCK_SIZE - bits_per_value as i32) >> // 无符号右移
                 (PACKED64_BLOCK_SIZE - bits_per_value as i32)) as i64,
             bpv_minus_block_size: bits_per_value as i32 - PACKED64_BLOCK_SIZE,
         }
@@ -1411,7 +1411,7 @@ impl Packed64 {
             value_count,
             bits_per_value,
             blocks,
-            mask_right: (u64::max_value() << (PACKED64_BLOCK_SIZE - bits_per_value as i32)
+            mask_right: (u64::MAX << (PACKED64_BLOCK_SIZE - bits_per_value as i32)
                 >> (PACKED64_BLOCK_SIZE - bits_per_value as i32)) as i64,
             bpv_minus_block_size: bits_per_value as i32 - PACKED64_BLOCK_SIZE,
         })
@@ -1517,15 +1517,15 @@ impl Mutable for Packed64 {
         if end_bits <= 0 {
             // single block
             self.blocks[element_pos] = self.blocks[element_pos]
-                & ((self.mask_right << -end_bits) as u64 ^ u64::max_value()) as i64
+                & ((self.mask_right << -end_bits) as u64 ^ u64::MAX) as i64
                 | (value << -end_bits);
         } else {
             // two block
             self.blocks[element_pos] = self.blocks[element_pos]
-                & (((self.mask_right as u64) >> end_bits) ^ u64::max_value()) as i64
+                & (((self.mask_right as u64) >> end_bits) ^ u64::MAX) as i64
                 | value.unsigned_shift(end_bits as usize);
             self.blocks[element_pos + 1usize] = self.blocks[element_pos + 1usize]
-                & ((u64::max_value() >> end_bits) as i64)
+                & ((u64::MAX >> end_bits) as i64)
                 | (value << (i64::from(PACKED64_BLOCK_SIZE) - end_bits));
         }
     }
@@ -1883,7 +1883,7 @@ impl GrowableWriter {
 
     fn mask(bits_per_value: i32) -> i64 {
         if bits_per_value == 64 {
-            u64::max_value() as i64
+            u64::MAX as i64
         } else {
             max_value(bits_per_value)
         }

@@ -41,8 +41,8 @@ pub fn long_to_int_exact(val: i64) -> Result<i32> {
 
 // see http://en.wikipedia.org/wiki/Binary_GCD_algorithm#Iterative_version_in_C.2B.2B_using_ctz_.28count_trailing_zeros.29
 pub fn gcd(a: i64, b: i64) -> i64 {
-    debug_assert_ne!(a, i64::min_value());
-    debug_assert_ne!(b, i64::min_value());
+    debug_assert_ne!(a, i64::MIN);
+    debug_assert_ne!(b, i64::MIN);
     let mut a = a.abs();
     let mut b = b.abs();
 
@@ -59,7 +59,7 @@ pub fn gcd(a: i64, b: i64) -> i64 {
         b = b.unsigned_shift(b.trailing_zeros() as usize);
         if a == b {
             break;
-        } else if a > b || a == i64::min_value() {
+        } else if a > b || a == i64::MIN {
             // MIN_VALUE is treated as 2^64
             mem::swap(&mut a, &mut b);
         }

@@ -35,7 +35,6 @@ use error::Result;
 use std::borrow::Cow;
 use std::cmp::{self, Ordering};
 use std::collections::HashMap;
-use std::f32::EPSILON;
 
 #[derive(Clone, Debug)]
 pub struct HighlightStoredField {
@@ -553,7 +552,7 @@ impl FieldQuery {
         flat_queries: &mut Vec<TermQuery>,
         boost: f32,
     ) -> Result<()> {
-        if (boost - 1f32).abs() > EPSILON {
+        if (boost - 1f32).abs() > f32::EPSILON {
             unimplemented!()
         }
 
@@ -1004,13 +1003,13 @@ impl FieldPhraseList {
         let mut phrase_list: Vec<WeightedPhraseInfo> = vec![];
         let mut iter = weighted_phrase_infos.into_iter();
 
-        if !iter.is_empty() {
+        if iter.len() != 0 {
             let mut work: Vec<WeightedPhraseInfo> = vec![];
             let first = iter.next().unwrap();
             let mut work_end_offset = first.end_offset();
 
             work.push(first);
-            while !iter.is_empty() {
+            while iter.len() != 0 {
                 let curr = iter.next().unwrap();
 
                 if curr.start_offset() <= work_end_offset {

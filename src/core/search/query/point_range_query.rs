@@ -64,7 +64,7 @@ impl FloatPoint {
         }
         // following code is copy from jdk 8 std lib `Math#nextDown`
         let neg_infinity: f32 = Float::neg_infinity();
-        if f.is_nan() || (f - neg_infinity).abs() < ::std::f32::EPSILON {
+        if f.is_nan() || (f - neg_infinity).abs() < f32::EPSILON {
             return f;
         }
         if f == 0.0f32 {
@@ -140,7 +140,7 @@ impl DoublePoint {
         }
 
         let infinity: f64 = Float::infinity();
-        if d.is_nan() || (d - infinity).abs() < ::std::f64::EPSILON {
+        if d.is_nan() || (d - infinity).abs() < f64::EPSILON {
             d
         } else {
             if d >= 0.0f64 {
@@ -159,7 +159,7 @@ impl DoublePoint {
         }
 
         let neg_infinity: f64 = Float::neg_infinity();
-        if d.is_nan() || (d - neg_infinity).abs() < ::std::f64::EPSILON {
+        if d.is_nan() || (d - neg_infinity).abs() < f64::EPSILON {
             d
         } else if d == 0.0f64 {
             -f64::min_positive_value()

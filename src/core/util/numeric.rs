@@ -241,8 +241,7 @@ mod tests {
 
     #[test]
     fn test_numeric_i64_to_i16_test() {
-        use std;
-        let v = Numeric::Long(std::i64::MAX);
+        let v = Numeric::Long(i64::MAX);
         assert_eq!(v.short_value(), -1);
     }
 

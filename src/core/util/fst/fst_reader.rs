@@ -145,7 +145,7 @@ struct BytesRefFSTEnum<'a> {
 }
 
 impl<'a> BytesRefFSTEnum<'a> {
-    fn new(bytes: &'a [u8]) -> BytesRefFSTEnum {
+    fn new(bytes: &'a [u8]) -> BytesRefFSTEnum<'a> {
         BytesRefFSTEnum { bytes, offset: 0 }
     }
 }

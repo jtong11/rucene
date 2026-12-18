@@ -1278,9 +1278,9 @@ mod tests {
 
         let score_docs = top_docs.score_docs();
         assert_eq!(score_docs.len(), 3);
-        assert!((score_docs[0].score() - 5f64) < ::std::f64::EPSILON);
-        assert!((score_docs[1].score() - 5f64) < ::std::f64::EPSILON);
-        assert!((score_docs[2].score() - 5f64) < ::std::f64::EPSILON);
+        assert!((score_docs[0].score() - 5f64) < f64::EPSILON);
+        assert!((score_docs[1].score() - 5f64) < f64::EPSILON);
+        assert!((score_docs[2].score() - 5f64) < f64::EPSILON);
     }
 
     #[test]

@@ -12,7 +12,6 @@
 // limitations under the License.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::usize;
 
 use core::codec::Codec;
 use core::index::reader::LeafReaderContext;

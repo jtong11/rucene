@@ -59,9 +59,9 @@ impl EliasFanoEncoder {
             }
         }
         let lower_bits_mask =
-            i64::max_value().unsigned_shift((LONG_SIZE_32 - 1 - num_low_bits) as usize);
+            i64::MAX.unsigned_shift((LONG_SIZE_32 - 1 - num_low_bits) as usize);
         let num_longs_for_low_bits = Self::num_longs_for_bits(num_values * num_low_bits as i64);
-        if num_longs_for_low_bits > i32::max_value().into() {
+        if num_longs_for_low_bits > i32::MAX.into() {
             bail!(IllegalArgument(format!(
                 "num_longs_for_low_bits too large to index a long array: {}",
                 num_longs_for_low_bits
@@ -78,7 +78,7 @@ impl EliasFanoEncoder {
         // Todo: 感觉这里少计算了
         let num_longs_for_high_bits =
             Self::num_longs_for_bits(num_high_bits_clear + num_high_bits_set);
-        if num_longs_for_high_bits > i32::max_value() as i64 {
+        if num_longs_for_high_bits > i32::MAX as i64 {
             bail!(IllegalArgument(format!(
                 "num_longs_for_high_bits too large to index a long array: {}",
                 num_longs_for_high_bits
@@ -109,7 +109,7 @@ impl EliasFanoEncoder {
         };
         let num_longs_for_index_bits =
             Self::num_longs_for_bits(num_index_entries * n_index_entry_bits as i64);
-        if num_longs_for_index_bits > i32::max_value() as i64 {
+        if num_longs_for_index_bits > i32::MAX as i64 {
             bail!(IllegalArgument(format!(
                 "num_longs_for_index_bits too large to index a long array: {}",
                 num_longs_for_index_bits
@@ -149,7 +149,7 @@ impl EliasFanoEncoder {
             0
         };
         self.lower_bits_mask =
-            i64::max_value().unsigned_shift((LONG_SIZE_32 - 1 - self.num_low_bits) as usize);
+            i64::MAX.unsigned_shift((LONG_SIZE_32 - 1 - self.num_low_bits) as usize);
 
         // low bits
         self.lower_longs.resize(
@@ -350,7 +350,7 @@ impl EliasFanoEncoder {
 
             let v = unsafe { Vec::from_raw_parts(ptr, length, length) };
             let _ = v.iter().map(|&x| data.push(x)).collect::<()>();
-            v.into_raw_parts();
+            std::mem::forget(v);
             *index += length << 3;
         }
     }

@@ -154,7 +154,7 @@ mod tests {
                 doc_id += 1;
             }
 
-            let field_idx: usize = random();
+            let field_idx: usize = rand::random::<u64>() as usize;
             let field_idx = field_idx % field_values.len();
             let update_field = format!("f{}", field_idx);
             if field_idx < num_dv_fields {

@@ -234,7 +234,7 @@ impl<T: DocIterator> DisiPriorityQueue<T> {
         unsafe { &*self.heap[0] }
     }
 
-    pub fn peek_mut(&mut self) -> PeekMut<T> {
+    pub fn peek_mut(&mut self) -> PeekMut<'_, T> {
         assert!(!self.is_empty());
         PeekMut {
             heap: self,

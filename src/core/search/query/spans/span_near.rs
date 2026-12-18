@@ -557,7 +557,7 @@ impl<P: PostingIterator> SpansCell<P> {
         // subtract old, possibly from a previous doc
         if self.span_length != -1 {
             unsafe {
-                (*self.parent).total_span_length -= self.span_length;
+                (&mut *self.parent).total_span_length -= self.span_length;
             }
         }
         debug_assert_ne!(self.spans.start_position(), NO_MORE_POSITIONS);
@@ -565,17 +565,17 @@ impl<P: PostingIterator> SpansCell<P> {
         debug_assert!(self.span_length >= 0);
         // add new
         unsafe {
-            (*self.parent).total_span_length += self.span_length;
+            (&mut *self.parent).total_span_length += self.span_length;
         }
     }
 
     fn adjust_max(&mut self) {
         unsafe {
-            let max_index = (*self.parent).max_end_position_cell_idx;
-            let max_cell = &(*self.parent).sub_span_cells[max_index];
+            let max_index = (&*self.parent).max_end_position_cell_idx;
+            let max_cell = &(&*self.parent).sub_span_cells[max_index];
             debug_assert_eq!(self.doc_id(), max_cell.doc_id());
             if self.end_position() > max_cell.end_position() {
-                (*self.parent).max_end_position_cell_idx = self.index;
+                (&mut *self.parent).max_end_position_cell_idx = self.index;
             }
         }
     }

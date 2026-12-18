@@ -17,7 +17,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use memmap::Mmap;
+use memmap2::Mmap;
 
 use core::store::directory::{Directory, FSDirectory, FilterDirectory};
 use core::store::io::{FSIndexOutput, IndexInput, MmapIndexInput, ReadOnlySource};
@@ -174,6 +174,18 @@ impl FilterDirectory for MmapDirectory {
 impl Directory for MmapDirectory {
     type IndexOutput = FSIndexOutput;
     type TempOutput = FSIndexOutput;
+
+    delegate_filter_directory!(
+        list_all,
+        file_length,
+        delete_file,
+        sync,
+        sync_meta_data,
+        rename,
+        copy_from,
+        create_files,
+        resolve
+    );
 
     fn create_output(&self, name: &str, context: &IOContext) -> Result<Self::IndexOutput> {
         self.directory.create_output(name, context)

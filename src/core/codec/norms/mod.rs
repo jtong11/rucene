@@ -31,7 +31,7 @@ use core::codec::doc_values::{EmptyNumericDocValues, NumericDocValues};
 use core::codec::field_infos::FieldInfo;
 use core::codec::norms::Lucene53NormsConsumer;
 use core::codec::segment_infos::{SegmentReadState, SegmentWriteState};
-use core::codec::*;
+use core::codec::Codec;
 use core::index::merge::{
     doc_id_merger_of, DocIdMerger, DocIdMergerEnum, DocIdMergerSub, DocIdMergerSubBase,
     LiveDocsDocMap, MergeState,

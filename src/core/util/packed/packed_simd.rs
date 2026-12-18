@@ -29,6 +29,16 @@ pub trait SIMDPacker {
     fn is_support() -> bool;
 }
 
+/// `pslld` / `psrld` immediates must be in `0..32`. Unrolled packers still
+/// type-check shift counts on branches that constant-folding removes.
+const fn simd_epi32_shift(shift: i32) -> i32 {
+    if shift > 0 && shift < 32 {
+        shift
+    } else {
+        0
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SIMD128Packer {
     delta_base: u32,
@@ -82,7 +92,10 @@ macro_rules! pack_bits {
                         simd::_mm_storeu_si128(_output, _buffer);
                         _output = _output.add(1);
                         _buffer = if new_pos > 32 {
-                            simd::_mm_srli_epi32(_input_data, 32 - inner_pos)
+                            simd::_mm_srli_epi32(
+                                _input_data,
+                                simd_epi32_shift(32 - inner_pos),
+                            )
                         } else {
                             simd::_mm_set1_epi32(0)
                         }
@@ -131,10 +144,10 @@ macro_rules! unpack_bits {
                             const remain: i32 = 32 - inner_pos;
                             let temp = simd::_mm_lddqu_si128(input);
                             _buffer = simd::_mm_and_si128(simd::_mm_or_si128(
-                                _buffer, simd::_mm_slli_epi32(temp, remain)), mask);
+                                _buffer, simd::_mm_slli_epi32(temp, simd_epi32_shift(remain))), mask);
                             $(_buffer = $transfer($obj, _buffer);)?
                             simd::_mm_storeu_si128(_output, _buffer);
-                            simd::_mm_srli_epi32(temp, $num - remain)
+                            simd::_mm_srli_epi32(temp, simd_epi32_shift($num - remain))
                         }
                     } else {
                         let mut _data = simd::_mm_and_si128(_buffer, mask);

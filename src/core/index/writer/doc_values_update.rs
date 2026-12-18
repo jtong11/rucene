@@ -98,7 +98,7 @@ pub struct MergedDocValuesUpdatesIterator {
 impl MergedDocValuesUpdatesIterator {
     pub fn new(subs: Vec<(u64, Vec<Arc<dyn DocValuesUpdate>>)>) -> Self {
         let mut heap = BinaryHeap::with_capacity(subs.len());
-        let mut min_del_gen = std::u64::MAX;
+        let mut min_del_gen = u64::MAX;
         let mut max_del_gen = 0u64;
         for (del_gen, updates) in &subs {
             if updates.len() > 0 {
@@ -268,7 +268,7 @@ impl DocValuesUpdatesWrapper {
     fn current(&self) -> Option<Arc<dyn DocValuesUpdate>> {
         unsafe {
             if !self.end {
-                Some((*self.data)[self.index].clone())
+                Some((&*self.data)[self.index].clone())
             } else {
                 None
             }
@@ -277,7 +277,7 @@ impl DocValuesUpdatesWrapper {
 
     fn next(&mut self) {
         unsafe {
-            if self.index + 1 < (*self.data).len() {
+            if self.index + 1 < (&*self.data).len() {
                 self.index += 1;
             } else {
                 self.end = true;
@@ -289,8 +289,8 @@ impl DocValuesUpdatesWrapper {
 impl Ord for DocValuesUpdatesWrapper {
     fn cmp(&self, other: &Self) -> Ordering {
         unsafe {
-            let a = &(*self.data)[self.index].term().bytes;
-            let b = &(*other.data)[other.index].term().bytes;
+            let a = &(&*self.data)[self.index].term().bytes;
+            let b = &(&*other.data)[other.index].term().bytes;
             let res = b.cmp(a);
             if res == Ordering::Equal {
                 return self.del_gen.cmp(&other.del_gen);

@@ -137,7 +137,7 @@ impl PackedLongValues {
         v
     }
 
-    pub fn iterator(&self) -> LongValuesIterator {
+    pub fn iterator(&self) -> LongValuesIterator<'_> {
         LongValuesIterator::new(self)
     }
 }

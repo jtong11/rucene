@@ -30,7 +30,6 @@ use error::{
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::f64;
 use std::hash::{Hash, Hasher};
 use std::ptr;
 use std::sync::Arc;
@@ -38,7 +37,7 @@ use std::time::SystemTime;
 
 pub const DEFAULT_NO_CFS_RATIO: f64 = 0.0;
 
-pub const DEFAULT_MAX_CFS_SEGMENT_SIZE: u64 = i64::max_value() as u64;
+pub const DEFAULT_MAX_CFS_SEGMENT_SIZE: u64 = i64::MAX as u64;
 
 /// Merge is passed to `MergePolicy#find_merge` to indicate the
 /// event that triggered the merge.
@@ -480,8 +479,8 @@ impl TieredMergePolicy {
             )));
         }
         v *= 1024.0 * 1024.0;
-        let max_bytes = if v > i64::max_value() as f64 {
-            i64::max_value() as u64
+        let max_bytes = if v > i64::MAX as f64 {
+            i64::MAX as u64
         } else {
             v as u64
         };
@@ -698,7 +697,7 @@ impl MergePolicy for TieredMergePolicy {
 
         // Compute total index bytes & print details about the index
         let mut total_index_bytes = 0;
-        let mut min_segment_bytes = i64::max_value();
+        let mut min_segment_bytes = i64::MAX;
         let mut info_seg_bytes = vec![];
         let mut info_max_docs = vec![];
         for info in &infos_sorted {
@@ -721,7 +720,7 @@ impl MergePolicy for TieredMergePolicy {
             too_big_count += 1;
         }
 
-        let mut last_seg_bytes = i64::max_value();
+        let mut last_seg_bytes = i64::MAX;
         let mut last_level_infos = vec![];
         let mut info_levels = vec![];
         let mut i = too_big_count;

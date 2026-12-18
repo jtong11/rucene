@@ -45,7 +45,7 @@ pub use self::search_group::*;
 ///
 /// Integer term values should contain only digits and an optional
 /// preceding negative sign.  Values must be base 10 and in the range
-/// `i32::min_value()` and `i32::max_value()` inclusive.
+/// `i32::MIN` and `i32::MAX` inclusive.
 /// Documents which should appear first in the sort
 /// should have low value integers, later documents high values
 /// (i.e. the documents should be numbered `1..n` where
@@ -53,7 +53,7 @@ pub use self::search_group::*;
 ///
 /// Long term values should contain only digits and an optional
 /// preceding negative sign.  Values must be base 10 and in the range
-/// `i64::min_value()` and `i64::max_value()` inclusive.
+/// `i64::MIN` and `i64::MAX` inclusive.
 /// Documents which should appear first in the sort
 /// should have low value integers, later documents high values.
 ///

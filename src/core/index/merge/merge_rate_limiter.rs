@@ -16,7 +16,6 @@ use core::store::RateLimiter;
 use core::index::ErrorKind::MergeAborted;
 use error::{ErrorKind, Result};
 
-use std::f64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, SystemTime};
@@ -147,7 +146,7 @@ impl RateLimiter for MergeRateLimiter {
         let check_value = MIN_PAUSE_CHECK_MSEC as f64 / 1000.0 * mb_per_sec * 1024.0 * 1024.0;
         debug_assert!(check_value >= 0.0);
         let check_bytes = if f64::is_infinite(check_value) {
-            u64::max_value()
+            u64::MAX
         } else {
             check_value as u64
         };

@@ -100,7 +100,7 @@ impl DocIdSetBuilder {
         if let Some(ref mut bit_set) = self.bit_set {
             bit_set.or(iter)?;
         } else {
-            let cost = min(i32::max_value() as usize, iter.cost());
+            let cost = min(i32::MAX as usize, iter.cost());
             self.grow(cost);
             for _ in 0..cost {
                 let doc = iter.next();

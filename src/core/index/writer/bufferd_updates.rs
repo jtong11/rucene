@@ -374,6 +374,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
         MP: MergePolicy,
     {
         let _l = self.lock.lock().unwrap();
+        #[allow(invalid_reference_casting)]
         let updates_stream = unsafe {
             let stream = self as *const BufferedUpdatesStream<C> as *mut BufferedUpdatesStream<C>;
             &mut *stream

@@ -819,6 +819,7 @@ where
         }
     }
 
+    #[allow(clippy::mut_from_ref, invalid_reference_casting)]
     pub fn thread_state_mut(
         &self,
         _lock: &MutexGuard<ThreadStateLock>,

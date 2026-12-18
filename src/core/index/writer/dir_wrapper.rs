@@ -51,6 +51,19 @@ impl<D: Directory> FilterDirectory for TrackingTmpOutputDirectoryWrapper<D> {
 impl<D: Directory> Directory for TrackingTmpOutputDirectoryWrapper<D> {
     type IndexOutput = D::TempOutput;
     type TempOutput = D::TempOutput;
+
+    delegate_filter_directory!(
+        list_all,
+        file_length,
+        delete_file,
+        sync,
+        sync_meta_data,
+        rename,
+        copy_from,
+        create_files,
+        resolve
+    );
+
     fn create_output(&self, name: &str, ctx: &IOContext) -> Result<Self::IndexOutput> {
         let mut guard = self.file_names.lock().unwrap();
         if guard.contains_key(name) {
@@ -130,6 +143,18 @@ where
 {
     type IndexOutput = RateLimitIndexOutput<D::IndexOutput, RL>;
     type TempOutput = D::TempOutput;
+
+    delegate_filter_directory!(
+        list_all,
+        file_length,
+        delete_file,
+        sync,
+        sync_meta_data,
+        rename,
+        copy_from,
+        create_files,
+        resolve
+    );
 
     fn create_output(&self, name: &str, context: &IOContext) -> Result<Self::IndexOutput> {
         debug_assert!(context.is_merge());

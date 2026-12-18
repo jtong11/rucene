@@ -211,7 +211,7 @@ impl BKDReader {
                 .leaf_block_fps
                 .iter()
                 .min()
-                .map_or(i64::max_value(), |v| *v);
+                .map_or(i64::MAX, |v| *v);
             Ok(min_fp)
         }
     }
@@ -1286,9 +1286,9 @@ impl<'a, IV: IntersectVisitor + 'a> IntersectVisitor for MergeIntersectVisitor<'
 
     fn visit_by_packed_value(&mut self, doc_id: i32, packed_value: &[u8]) -> Result<()> {
         unsafe {
-            debug_assert_eq!(doc_id, (*self.state).scratch_doc_ids[self.idx]);
+            debug_assert_eq!(doc_id, (&*self.state).scratch_doc_ids[self.idx]);
             let pos = self.idx * self.packed_bytes_length;
-            (*self.packed_values)[pos..pos + self.packed_bytes_length]
+            (&mut *self.packed_values)[pos..pos + self.packed_bytes_length]
                 .copy_from_slice(&packed_value[..self.packed_bytes_length]);
             self.idx += 1;
         }

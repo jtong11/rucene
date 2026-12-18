@@ -96,8 +96,8 @@ impl<O: IndexOutput> Lucene54DocValuesConsumer<O> {
         number_type: NumberType,
     ) -> Result<()> {
         let mut count = 0i64;
-        let mut min_value = i64::max_value();
-        let mut max_value = i64::min_value();
+        let mut min_value = i64::MAX;
+        let mut max_value = i64::MIN;
         let mut gcd = 0i64;
         let mut missing_count = 0i64;
         let mut missing_ord_count = 0i64;
@@ -126,7 +126,7 @@ impl<O: IndexOutput> Lucene54DocValuesConsumer<O> {
                     }
 
                     if gcd != 1 {
-                        if v < i64::min_value() / 2 || v > i64::max_value() / 2 {
+                        if v < i64::MIN / 2 || v > i64::MAX / 2 {
                             // in that case v - minValue might overflow and make the GCD computation
                             // return wrong results. Since these extreme values
                             // are unlikely, we just discard GCD computation
@@ -175,7 +175,7 @@ impl<O: IndexOutput> Lucene54DocValuesConsumer<O> {
         let table_bits_required = if let Some(ref unique_values) = unique_values {
             DirectWriter::<O>::bits_required((unique_values.len() - 1) as i64)
         } else {
-            i32::max_value()
+            i32::MAX
         };
 
         // 1% of docs or less have a value
@@ -185,7 +185,7 @@ impl<O: IndexOutput> Lucene54DocValuesConsumer<O> {
         };
 
         let format = if unique_values.is_some()
-            && count <= i32::max_value() as i64
+            && count <= i32::MAX as i64
             && (unique_values.as_ref().unwrap().len() == 1
                 || (unique_values.as_ref().unwrap().len() == 2
                     && missing_count > 0
@@ -441,8 +441,8 @@ impl<O: IndexOutput> Lucene54DocValuesConsumer<O> {
         values: &mut impl ReusableIterator<Item = Result<BytesRef>>,
     ) -> Result<()> {
         // first check if it's a "fixed-length" terms dict, and compressibility if so
-        let mut min_length = i32::max_value();
-        let mut max_length = i32::min_value();
+        let mut min_length = i32::MAX;
+        let mut max_length = i32::MIN;
         let mut num_values = 0i64;
         let mut previous_value: Vec<u8> = vec![];
         // only valid for fixed-width data, as we have a choice there
@@ -810,8 +810,8 @@ impl<O: IndexOutput> DocValuesConsumer for Lucene54DocValuesConsumer<O> {
         // write the bytes data
         self.meta.write_vint(field_info.number as i32)?;
         self.meta.write_byte(Lucene54DocValuesFormat::BINARY)?;
-        let mut min_length = i32::max_value();
-        let mut max_length = i32::min_value();
+        let mut min_length = i32::MAX;
+        let mut max_length = i32::MIN;
         let start_fp = self.data.file_pointer();
         let mut count = 0i64;
         let mut missing_count = 0i64;

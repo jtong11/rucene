@@ -565,7 +565,7 @@ impl<T: PostingIterator> SloppyPhraseScorer<T> {
     ///
     /// @return false if PPs are exhausted (and so current doc will not be a match)
     fn init_phrase_positions(&mut self) -> Result<bool> {
-        self.end = i32::min_value();
+        self.end = i32::MIN;
         if !self.checked_rpts {
             return self.init_first_time();
         }

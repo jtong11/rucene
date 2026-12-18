@@ -17,9 +17,46 @@ use core::util::sorter::{MSBRadixSorter, MSBSorter, Sorter};
 use core::util::BytesRef;
 use core::util::{fill_slice, over_size};
 
-use fasthash::murmur3;
-
 use std::cmp::Ordering;
+
+/// MurmurHash3 x86 32-bit, seed 0. Same function `fasthash::murmur3::hash32` used.
+fn murmurhash3_x86_32(data: &[u8]) -> u32 {
+    const C1: u32 = 0xcc9e_2d51;
+    const C2: u32 = 0x1b87_3593;
+    let mut h1 = 0u32;
+    let mut chunks = data.chunks_exact(4);
+    for chunk in chunks.by_ref() {
+        let mut k1 = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        k1 = k1.wrapping_mul(C1);
+        k1 = k1.rotate_left(15);
+        k1 = k1.wrapping_mul(C2);
+        h1 ^= k1;
+        h1 = h1.rotate_left(13);
+        h1 = h1.wrapping_mul(5).wrapping_add(0xe654_6b64);
+    }
+    let tail = chunks.remainder();
+    let mut k1 = 0u32;
+    if tail.len() >= 3 {
+        k1 ^= u32::from(tail[2]) << 16;
+    }
+    if tail.len() >= 2 {
+        k1 ^= u32::from(tail[1]) << 8;
+    }
+    if !tail.is_empty() {
+        k1 ^= u32::from(tail[0]);
+        k1 = k1.wrapping_mul(C1);
+        k1 = k1.rotate_left(15);
+        k1 = k1.wrapping_mul(C2);
+        h1 ^= k1;
+    }
+    h1 ^= data.len() as u32;
+    h1 ^= h1 >> 16;
+    h1 = h1.wrapping_mul(0x85eb_ca6b);
+    h1 ^= h1 >> 13;
+    h1 = h1.wrapping_mul(0xc2b2_ae35);
+    h1 ^= h1 >> 16;
+    h1
+}
 
 pub const DEFAULT_CAPACITY: usize = 16;
 
@@ -118,7 +155,7 @@ impl BytesRefHash {
         self.compact();
         let count = self.count as i32;
         let sorter = BytesRefStringMSBSorter::new(self);
-        let mut msb_sorter = MSBRadixSorter::new(i32::max_value(), sorter);
+        let mut msb_sorter = MSBRadixSorter::new(i32::MAX, sorter);
         msb_sorter.sort(0, count);
     }
 
@@ -294,7 +331,7 @@ impl BytesRefHash {
     }
 
     fn do_hash(&self, bytes: &BytesRef) -> u32 {
-        murmur3::hash32(bytes)
+        murmurhash3_x86_32(bytes.as_ref())
     }
 
     fn rehash(&mut self, new_size: usize, hash_on_data: bool) {
@@ -504,5 +541,17 @@ impl BytesStartArray for DirectByteStartArray {
 
     fn clear(&mut self) {
         self.bytes_start = Vec::with_capacity(0);
+    }
+}
+
+#[cfg(test)]
+mod murmur_tests {
+    use super::murmurhash3_x86_32;
+
+    #[test]
+    fn murmurhash3_matches_reference_vectors() {
+        assert_eq!(murmurhash3_x86_32(b"hello"), 613_153_351);
+        assert_eq!(murmurhash3_x86_32(b"helloworld"), 2_687_965_642);
+        assert_eq!(murmurhash3_x86_32(b""), 0);
     }
 }
