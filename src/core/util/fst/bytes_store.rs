@@ -581,7 +581,7 @@ impl Read for StoreBytesReader {
                 if self.next_read < len {
                     // XXX: compatible with current code, don't coredump when block_index=0
                     if self.block_index == 0 {
-                        self.block_index = usize::max_value();
+                        self.block_index = usize::MAX;
                     } else {
                         self.block_index -= 1;
                     }

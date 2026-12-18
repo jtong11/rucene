@@ -113,7 +113,7 @@ impl<C: Codec> DocumentsWriterDeleteQueue<C> {
             global_data: Mutex::new(global_data),
             generation,
             next_seq_no: AtomicU64::new(start_seq_no),
-            max_seq_no: Cell::new(i64::max_value() as u64),
+            max_seq_no: Cell::new(i64::MAX as u64),
         }
     }
 
@@ -355,15 +355,15 @@ impl<C: Codec> Drop for DeleteListNode<C> {
         unsafe {
             let mut next = self.next.load(Ordering::Acquire);
             while !next.is_null() {
-                let next2 = (*next).next.load(Ordering::Acquire);
+                let next2 = (&*next).next.load(Ordering::Acquire);
 
                 if Arc::strong_count(&(*next)) <= 1 {
                     Arc::get_mut(&mut *next).unwrap().next = AtomicPtr::default();
 
-                    Box::from_raw(next);
+                    drop(Box::from_raw(next));
                     next = next2;
                 } else {
-                    Box::from_raw(next);
+                    drop(Box::from_raw(next));
                     break;
                 }
             }

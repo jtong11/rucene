@@ -199,15 +199,15 @@ mod tests {
     fn test_conjunction_scorer() {
         let mut scorer = create_conjunction_scorer();
         assert_eq!(scorer.doc_id(), -1);
-        assert!((scorer.score().unwrap() + 3.0) < ::std::f32::EPSILON);
+        assert!((scorer.score().unwrap() + 3.0) < f32::EPSILON);
 
         scorer.next().unwrap();
         assert_eq!(scorer.doc_id(), 2);
-        assert!((scorer.score().unwrap() - 6.0) < ::std::f32::EPSILON);
+        assert!((scorer.score().unwrap() - 6.0) < f32::EPSILON);
 
         scorer.next().unwrap();
         assert_eq!(scorer.doc_id(), 5);
-        assert!((scorer.score().unwrap() - 15.0) < ::std::f32::EPSILON);
+        assert!((scorer.score().unwrap() - 15.0) < f32::EPSILON);
 
         scorer.next().unwrap();
         assert_eq!(scorer.doc_id(), NO_MORE_DOCS);

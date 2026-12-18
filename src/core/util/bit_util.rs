@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(bit_util::number_of_leading_zeros(128), 56);
         assert_eq!(bit_util::number_of_leading_zeros(2), 62);
         assert_eq!(bit_util::number_of_leading_zeros(0), 64);
-        assert_eq!(bit_util::number_of_leading_zeros(i64::max_value()), 1);
+        assert_eq!(bit_util::number_of_leading_zeros(i64::MAX), 1);
     }
 
     #[test]
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(bit_util::number_of_trailing_zeros(-2), 1);
         assert_eq!(bit_util::number_of_trailing_zeros(-3), 0);
         assert_eq!(bit_util::number_of_trailing_zeros(0), 64);
-        assert_eq!(bit_util::number_of_trailing_zeros(i64::max_value()), 0);
+        assert_eq!(bit_util::number_of_trailing_zeros(i64::MAX), 0);
     }
     #[test]
     fn bit_count() {

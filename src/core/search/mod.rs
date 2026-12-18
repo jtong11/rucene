@@ -34,7 +34,6 @@ mod search_manager;
 
 pub use self::search_manager::*;
 
-use std::i32;
 
 use core::util::DocId;
 

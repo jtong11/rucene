@@ -327,8 +327,6 @@ struct PhrasePositions<T: PostingIterator> {
     // unique across all PhrasePositions instances
     pub postings: Rc<RefCell<T>>,
     // stream of docs & positions
-    pub next_pp_idx: i32,
-    // used to make list
     pub rpt_group: i32,
     // >=0 indicates that this is a repeating PP
     pub rpt_ind: i32,
@@ -347,7 +345,6 @@ impl<T: PostingIterator> PhrasePositions<T> {
             offset,
             ord,
             postings,
-            next_pp_idx: -1,
             rpt_group: -1,
             rpt_ind: 0,
             terms,
@@ -585,7 +582,7 @@ impl<T: PostingIterator> SloppyPhraseScorer<T> {
     ///
     /// @return false if PPs are exhausted (and so current doc will not be a match)
     fn init_phrase_positions(&mut self) -> Result<bool> {
-        self.end = i32::min_value();
+        self.end = i32::MIN;
         if !self.checked_rpts {
             return self.init_first_time();
         }

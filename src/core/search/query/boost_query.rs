@@ -12,7 +12,6 @@
 // limitations under the License.
 
 use std::any::Any;
-use std::f32;
 use std::fmt;
 
 use core::codec::Codec;

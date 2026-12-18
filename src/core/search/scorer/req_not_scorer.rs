@@ -15,7 +15,7 @@ use core::search::scorer::Scorer;
 use core::search::{DocIterator, NO_MORE_DOCS};
 use core::util::DocId;
 use error::Result;
-use std::intrinsics::{likely, unlikely};
+use core::util::{likely, unlikely};
 
 /// A Scorer for queries with not queries.
 pub struct ReqNotScorer {

@@ -123,7 +123,7 @@ impl io::Read for ByteSliceReader {
             unsafe {
                 if num_left < len {
                     buf[offset..offset + num_left].copy_from_slice(
-                        &(*self.pool).buffers[self.buffer_upto][self.upto..self.upto + num_left],
+                        &(&*self.pool).buffers[self.buffer_upto][self.upto..self.upto + num_left],
                     );
                     offset += num_left;
                     len -= num_left;
@@ -131,7 +131,7 @@ impl io::Read for ByteSliceReader {
                 } else {
                     // This slice is the last one
                     buf[offset..offset + len].copy_from_slice(
-                        &(*self.pool).buffers[self.buffer_upto][self.upto..self.upto + len],
+                        &(&*self.pool).buffers[self.buffer_upto][self.upto..self.upto + len],
                     );
                     self.upto += len;
                     break;

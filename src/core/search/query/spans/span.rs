@@ -156,7 +156,7 @@ impl fmt::Display for SpanQueryEnum {
     }
 }
 
-pub const NO_MORE_POSITIONS: i32 = i32::max_value();
+pub const NO_MORE_POSITIONS: i32 = i32::MAX;
 
 /// Iterates through combinations of start/end positions per-doc.
 /// Each start/end position represents a range of term positions within the current document.

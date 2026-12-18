@@ -211,7 +211,7 @@ impl BKDReader {
                 .leaf_block_fps
                 .iter()
                 .min()
-                .map_or(i64::max_value(), |v| *v);
+                .map_or(i64::MAX, |v| *v);
             Ok(min_fp)
         }
     }
@@ -279,7 +279,7 @@ impl BKDReader {
         } else {
             // Non-leaf node: recurse on the split left and right nodes
             let split_dim = state.index_tree.split_dim() as usize;
-            debug_assert!(split_dim as i32 >= 0, format!("split_dim={}", split_dim));
+            debug_assert!(split_dim as i32 >= 0, "split_dim={}", split_dim);
             debug_assert!(split_dim < self.num_dims);
 
             let split_packed_value_idx = state.index_tree.split_packed_value_index();
@@ -1132,7 +1132,7 @@ impl IndexTree for PackedIndexTree {
     fn leaf_block_fp(&self) -> i64 {
         debug_assert!(
             self.is_leaf_node(),
-            format!("node_id={} is not a leaf", self.index_tree.node_id)
+            "node_id={} is not a leaf", self.index_tree.node_id
         );
         self.leaf_block_fp_stack[self.index_tree.level as usize]
     }
@@ -1285,9 +1285,9 @@ impl<'a, IV: IntersectVisitor + 'a> IntersectVisitor for MergeIntersectVisitor<'
 
     fn visit_by_packed_value(&mut self, doc_id: i32, packed_value: &[u8]) -> Result<()> {
         unsafe {
-            debug_assert_eq!(doc_id, (*self.state).scratch_doc_ids[self.idx]);
+            debug_assert_eq!(doc_id, (&*self.state).scratch_doc_ids[self.idx]);
             let pos = self.idx * self.packed_bytes_length;
-            (*self.packed_values)[pos..pos + self.packed_bytes_length]
+            (&mut *self.packed_values)[pos..pos + self.packed_bytes_length]
                 .copy_from_slice(&packed_value[..self.packed_bytes_length]);
             self.idx += 1;
         }

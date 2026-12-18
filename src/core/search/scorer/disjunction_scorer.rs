@@ -16,7 +16,6 @@ use core::search::{DocIterator, NO_MORE_DOCS};
 use core::util::{DisiPriorityQueue, DocId};
 
 use error::Result;
-use std::f32;
 
 pub const DEFAULT_MIN_SHOULD_MATCH: i32 = 1;
 

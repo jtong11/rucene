@@ -144,8 +144,8 @@ impl AbstractBlockPackedWriter for BlockPackedWriter {
 
     fn flush(&mut self, out: &mut impl DataOutput) -> Result<()> {
         debug_assert!(self.base_writer.off > 0);
-        let mut min: i64 = i64::max_value();
-        let mut max: i64 = i64::min_value();
+        let mut min: i64 = i64::MAX;
+        let mut max: i64 = i64::MIN;
         for i in 0..self.base_writer.off {
             min = min.min(self.base_writer.values[i]);
             max = max.max(self.base_writer.values[i]);

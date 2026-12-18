@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rand::{thread_rng, Rng};
+use rand::RngExt;
 
 /// length in bytes of an ID
 pub const ID_LENGTH: usize = 16;
@@ -19,7 +19,7 @@ pub const ID_LENGTH: usize = 16;
 /// Generates a non-cryptographic globally unique id.
 pub fn random_id() -> [u8; ID_LENGTH] {
     let mut id = [0u8; ID_LENGTH];
-    thread_rng().fill(&mut id);
+    rand::rng().fill(&mut id);
     id
 }
 

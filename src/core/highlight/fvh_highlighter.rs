@@ -24,7 +24,6 @@ use core::search::query::Query;
 use core::util::DocId;
 use error::Result;
 
-use std::i32;
 
 const DEFAULT_PHRASE_HIGHLIGHT: bool = true;
 const DEFAULT_FIELD_MATCH: bool = true;

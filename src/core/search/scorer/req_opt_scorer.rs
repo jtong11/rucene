@@ -117,13 +117,13 @@ mod tests {
         assert_eq!(scorer.doc_id(), -1);
 
         assert_eq!(scorer.next().unwrap(), 2);
-        assert!((scorer.score().unwrap() - 6.0) < ::std::f32::EPSILON);
+        assert!((scorer.score().unwrap() - 6.0) < f32::EPSILON);
 
         assert_eq!(scorer.next().unwrap(), 3);
-        assert!((scorer.score().unwrap() - 9.0) < ::std::f32::EPSILON);
+        assert!((scorer.score().unwrap() - 9.0) < f32::EPSILON);
 
         assert_eq!(scorer.next().unwrap(), 5);
-        assert!((scorer.score().unwrap() - 20.0) < ::std::f32::EPSILON);
+        assert!((scorer.score().unwrap() - 20.0) < f32::EPSILON);
 
         assert_eq!(scorer.next().unwrap(), NO_MORE_DOCS);
     }

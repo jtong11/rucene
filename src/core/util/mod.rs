@@ -18,6 +18,10 @@ pub mod external;
 pub mod fst;
 pub mod packed;
 
+mod branch_hint;
+
+pub use self::branch_hint::{likely, unlikely};
+
 mod numeric;
 
 pub use self::numeric::*;

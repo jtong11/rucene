@@ -31,7 +31,6 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{Builder, JoinHandle};
 use std::time::Duration;
-use std::usize;
 
 pub const DEFAULT_TASKS_PER_TICK: usize = 10000;
 const DEFAULT_QUEUE_CAPACITY: usize = 1000;
@@ -331,7 +330,7 @@ where
             };
 
             self.ctx.on_task_started();
-            (task.task).call_once((&mut self.ctx,));
+            (task.task)(&mut self.ctx);
             self.ctx.on_task_finished();
             self.task_count.fetch_sub(1, AtomicOrdering::SeqCst);
             if self.task_counter == self.tasks_per_tick {
@@ -381,7 +380,7 @@ mod test {
             // current task may be still running.
             assert!(
                 left_num == task_num || left_num == task_num - 1,
-                format!("left_num {},task_num {}", left_num, task_num)
+                "left_num {},task_num {}", left_num, task_num
             );
             task_num -= 1;
         }

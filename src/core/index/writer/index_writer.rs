@@ -63,10 +63,10 @@ use thread_local::ThreadLocal;
 
 /// Hard limit on maximum number of documents that may be added to the index
 /// If you try to add more than this you'll hit `IllegalArgument` Error
-pub const INDEX_MAX_DOCS: i32 = i32::max_value() - 128;
+pub const INDEX_MAX_DOCS: i32 = i32::MAX - 128;
 
 /// Maximum value of the token position in an indexed field.
-pub const INDEX_MAX_POSITION: i32 = i32::max_value() - 128;
+pub const INDEX_MAX_POSITION: i32 = i32::MAX - 128;
 
 /// An `IndexWriter` creates and maintains an index.
 ///
@@ -1061,7 +1061,7 @@ where
         })
     }
 
-    #[allow(clippy::mut_from_ref)]
+    #[allow(clippy::mut_from_ref, invalid_reference_casting)]
     unsafe fn writer_mut(&self, _l: &MutexGuard<()>) -> &mut IndexWriterInner<D, C, MS, MP> {
         let writer =
             self as *const IndexWriterInner<D, C, MS, MP> as *mut IndexWriterInner<D, C, MS, MP>;
@@ -1458,7 +1458,7 @@ where
         {
             let lock = Arc::clone(&self.lock);
             let l = lock.lock()?;
-            let _ = self.abort_merges(l)?;
+            let _guard = self.abort_merges(l)?;
         }
         self.rate_limiters = Arc::new(ThreadLocal::new());
         debug!("IW - rollback: done finish merges");
@@ -1673,7 +1673,7 @@ where
     ) -> Result<bool> {
         let mut processed = false;
         if index_writer.writer.tragedy.is_none() {
-            while let Ok(event) = index_writer.writer.doc_writer.events.pop() {
+            while let Some(event) = index_writer.writer.doc_writer.events.pop() {
                 processed = true;
                 event.process(index_writer, trigger_merge, force_purge)?;
             }
@@ -2773,7 +2773,7 @@ where
         index_writer
             .writer
             .rate_limiters
-            .get_or(|| Box::new(Arc::clone(&merge.rate_limiter)));
+            .get_or(|| Arc::clone(&merge.rate_limiter));
 
         // let t0 = SystemTime::now();
 
@@ -2848,7 +2848,9 @@ where
                     .fetch_sub(info.info.max_doc as i64, Ordering::AcqRel);
                 if merge.segments.contains(info) {
                     self.merging_segments.remove(&info.info.name);
-                    merge.segments.remove_item(info);
+                    if let Some(pos) = merge.segments.iter().position(|segment| segment == info) {
+                        merge.segments.remove(pos);
+                    }
                 }
                 self.reader_pool.drop(info.as_ref())?;
             }
@@ -3220,7 +3222,7 @@ where
         _lock: &MutexGuard<()>,
     ) -> Result<Option<Arc<ReadersAndUpdates<D, C, MS, MP>>>> {
         // Carefully merge deletes that occurred after we started merging:
-        let mut min_gen = i64::max_value();
+        let mut min_gen = i64::MAX;
 
         // lazy init (only when we find a delete to carry over):
         let mut holder = MergedDeletesAndUpdates::default();
@@ -4443,6 +4445,7 @@ where
             return Ok(false);
         }
 
+        #[allow(invalid_reference_casting)]
         let me = unsafe {
             &mut *(self as *const ReadersAndUpdatesInner<D, C, MS, MP>
                 as *mut ReadersAndUpdatesInner<D, C, MS, MP>)
@@ -4471,6 +4474,7 @@ where
 
         let mut new_dv_files = me.handle_doc_values_updates(&mut field_infos, doc_values_format)?;
 
+        #[allow(invalid_reference_casting)]
         let info_mut_ref = unsafe {
             &mut *(info.as_ref() as *const SegmentCommitInfo<D, C> as *mut SegmentCommitInfo<D, C>)
         };
@@ -4530,6 +4534,7 @@ where
             // step1 construct segment write state
             let ctx = IOContext::Flush(FlushInfo::new(info.info.max_doc() as u32));
             let field_info = infos.field_info_by_name(field).unwrap();
+            #[allow(invalid_reference_casting)]
             let field_info = unsafe { &mut *(field_info as *const FieldInfo as *mut FieldInfo) };
             let old_dv_gen = field_info.set_doc_values_gen(dv_gen);
             let state = SegmentWriteState::new(

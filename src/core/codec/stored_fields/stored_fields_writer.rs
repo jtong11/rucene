@@ -433,7 +433,7 @@ impl<O: IndexOutput + 'static> CompressingStoredFieldsWriter<O> {
     fn write_zfloat(out: &mut impl DataOutput, f: f32) -> Result<()> {
         let int_val = f as i32;
         let float_bits = f.to_bits() as i32;
-        if (f - int_val as f32).abs() < ::std::f32::EPSILON
+        if (f - int_val as f32).abs() < f32::EPSILON
             && int_val >= -1
             && int_val <= 0x7D
             && float_bits != NEGATIVE_ZERO_FLOAT
@@ -472,14 +472,14 @@ impl<O: IndexOutput + 'static> CompressingStoredFieldsWriter<O> {
         let int_val = d as i32;
         let double_bits = d.to_bits() as i64;
 
-        if (d - int_val as f64).abs() < ::std::f64::EPSILON
+        if (d - int_val as f64).abs() < f64::EPSILON
             && int_val >= -1
             && int_val <= 0x7C
             && double_bits != NEGATIVE_ZERO_DOUBLE
         {
             // small integer value [-1..124]: single byte
             out.write_byte((0x80 | (int_val + 1)) as u8)?;
-        } else if (d - (d as f32) as f64).abs() < ::std::f64::EPSILON {
+        } else if (d - (d as f32) as f64).abs() < f64::EPSILON {
             // d has an accurate float representation: 5 bytes
             out.write_byte(0xFE as u8)?;
             out.write_int((d as f32).to_bits() as i32)?;

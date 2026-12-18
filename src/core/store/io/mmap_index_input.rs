@@ -15,7 +15,7 @@ use core::store::io::{DataInput, IndexInput, RandomAccessInput};
 
 use error::ErrorKind::{IllegalArgument, IllegalState};
 use error::Result;
-use memmap::{Mmap, MmapOptions};
+use memmap2::{Mmap, MmapOptions};
 use std::fmt::Debug;
 use std::fs::File;
 use std::io::{self, Read};
@@ -143,7 +143,7 @@ impl From<ReadOnlySource> for MmapIndexInput {
             source,
             slice,
             position: 0,
-            description: String::from(""),
+            description: String::from("MmapIndexInput"),
         }
     }
 }
@@ -178,7 +178,7 @@ impl MmapIndexInput {
             };
             let mmap = unsafe {
                 MmapOptions::new()
-                    .offset(offset)
+                    .offset(offset as u64)
                     .len(adapted_len)
                     .map(&file)?
             };
@@ -256,7 +256,7 @@ impl IndexInput for MmapIndexInput {
     }
 
     fn name(&self) -> &str {
-        "MmapIndexInput" // hard-coded
+        &self.description
     }
 }
 

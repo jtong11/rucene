@@ -98,8 +98,13 @@ impl Counter {
     }
 
     pub fn borrow(counter: &dyn Count) -> Self {
+        // `Counter` stores a raw pointer and has no lifetime, so the reference's
+        // lifetime has to be erased. Callers must not use the counter after the
+        // borrowed value is dropped; `shallow_copy` documents the same constraint.
+        let ptr = counter as *const dyn Count;
+        let ptr = unsafe { std::mem::transmute::<_, *mut dyn Count>(ptr) };
         Counter {
-            count: CounterEnum::Borrowed(counter as *const dyn Count as *mut dyn Count),
+            count: CounterEnum::Borrowed(ptr),
         }
     }
 

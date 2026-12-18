@@ -86,7 +86,7 @@ impl<F: OutputFactory> FstBuilder<F> {
             0,
             true,
             true,
-            i32::max_value() as u32,
+            i32::MAX as u32,
             outputs,
             true,
             15,

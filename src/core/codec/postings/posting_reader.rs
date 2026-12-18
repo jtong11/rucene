@@ -29,7 +29,7 @@ use error::{ErrorKind::IllegalState, Result};
 
 use core::codec::postings::{PartialBlockDecoder, SIMDBlockDecoder};
 use core::util::packed::{EliasFanoDecoder, SIMD128Packer, SIMDPacker, NO_MORE_VALUES};
-use std::intrinsics::{likely, unlikely};
+use core::util::{likely, unlikely};
 use std::sync::Arc;
 
 /// Filename extension for document number, frequencies, and skip data.

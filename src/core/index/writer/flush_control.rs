@@ -101,7 +101,7 @@ impl<D: Directory + Send + Sync + 'static, C: Codec, MS: MergeScheduler, MP: Mer
         unsafe { &*self.per_thread_pool }
     }
 
-    #[allow(clippy::mut_from_ref)]
+    #[allow(clippy::mut_from_ref, invalid_reference_casting)]
     unsafe fn flush_control_mut(
         &self,
         _l: &MutexGuard<FlushControlLock>,

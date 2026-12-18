@@ -12,10 +12,8 @@
 // limitations under the License.
 
 use std::collections::binary_heap::BinaryHeap;
-use std::f32;
 use std::mem;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::usize;
 
 use core::codec::Codec;
 use core::index::reader::LeafReaderContext;

@@ -380,6 +380,7 @@ impl EliasFanoDocIdSet {
     }
 
     pub fn encode_from_disi(&mut self, mut disi: impl DocIterator) -> Result<()> {
+        #[allow(invalid_reference_casting)]
         let encoder = unsafe {
             &mut *(self.ef_encoder.as_ref() as *const EliasFanoEncoder as *mut EliasFanoEncoder)
         };

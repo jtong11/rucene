@@ -15,7 +15,6 @@ use core::search::sort_field::SortField;
 use core::util::DocId;
 use core::util::VariantValue;
 use std::cmp::{Ord, Ordering};
-use std::f32;
 
 /// Holds one hit in `TopDocs`
 #[derive(Clone, Debug)]
@@ -209,9 +208,6 @@ pub struct TopScoreDocs {
 
     /// The top hits for the query.
     pub score_docs: Vec<ScoreDocHit>,
-
-    /// Stores the maximum score value encountered, needed for normalizing.
-    max_score: f32,
 }
 
 impl TopScoreDocs {
@@ -219,7 +215,6 @@ impl TopScoreDocs {
         TopScoreDocs {
             total_hits,
             score_docs,
-            max_score: f32::NAN,
         }
     }
 

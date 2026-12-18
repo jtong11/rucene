@@ -19,7 +19,6 @@ use error::Result;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::mem;
 
 /// Trait for performing write operations of Lucene's low-level data types.
 pub trait DataOutput: Write {
@@ -37,13 +36,13 @@ pub trait DataOutput: Write {
     }
 
     fn write_short(&mut self, i: i16) -> Result<()> {
-        let bytes = unsafe { mem::transmute::<_, [u8; 2]>(i.to_be()) };
+        let bytes = i16::to_ne_bytes(i.to_be());
         self.write_all(&bytes)?;
         Ok(())
     }
 
     fn write_int(&mut self, i: i32) -> Result<()> {
-        let bytes = unsafe { mem::transmute::<_, [u8; 4]>(i.to_be()) };
+        let bytes = i32::to_ne_bytes(i.to_be());
         self.write_all(&bytes)?;
         Ok(())
     }
@@ -62,7 +61,7 @@ pub trait DataOutput: Write {
     }
 
     fn write_long(&mut self, i: i64) -> Result<()> {
-        let bytes = unsafe { mem::transmute::<_, [u8; 8]>(i.to_be()) };
+        let bytes = i64::to_ne_bytes(i.to_be());
         self.write_all(&bytes)?;
         Ok(())
     }

@@ -16,7 +16,7 @@ use core::store::io::IndexInput;
 use core::util::packed::Format;
 use error::Result;
 use std::convert::TryInto;
-use std::intrinsics::unlikely;
+use core::util::unlikely;
 
 pub struct PartialBlockDecoder {
     encoded: [u8; MAX_ENCODED_SIZE + 8],

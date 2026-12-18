@@ -255,14 +255,14 @@ impl<C: Codec> FrozenBufferedUpdates<C> {
             num_term_deletes: deletes.num_term_deletes.load(Ordering::Acquire),
             num_query_deletes,
             num_updates,
-            gen: u64::max_value(),
+            gen: u64::MAX,
             // used as a sentinel of invalid
             is_segment_private,
         }
     }
 
     pub fn set_del_gen(&mut self, gen: u64) {
-        assert_eq!(self.gen, u64::max_value());
+        assert_eq!(self.gen, u64::MAX);
         self.gen = gen;
         self.terms.set_del_gen(gen);
     }
@@ -373,6 +373,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
         MP: MergePolicy,
     {
         let _l = self.lock.lock().unwrap();
+        #[allow(invalid_reference_casting)]
         let updates_stream = unsafe {
             let stream = self as *const BufferedUpdatesStream<C> as *mut BufferedUpdatesStream<C>;
             &mut *stream
@@ -917,7 +918,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
         let mut updates = self.updates.lock().unwrap();
         debug_assert!(self.check_delete_stats(&updates));
 
-        let mut min_gen = i64::max_value();
+        let mut min_gen = i64::MAX;
         for info in &segment_infos.segments {
             min_gen = min(info.buffered_deletes_gen(), min_gen);
         }
@@ -1124,7 +1125,7 @@ impl<C: Codec> CoalescedUpdates<C> {
 
         for (query, _) in &up.query_and_limits {
             self.queries
-                .insert(query.to_string(), (Arc::clone(query), i32::max_value()));
+                .insert(query.to_string(), (Arc::clone(query), i32::MAX));
         }
     }
 

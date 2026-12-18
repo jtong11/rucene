@@ -370,7 +370,7 @@ impl<D: Directory> BKDWriter<D> {
         // creates temp files doesn't need crazy try/finally/sucess logic:
         // If we may have more than 1+Integer.MAX_VALUE values, then we must encode ords with long
         // (8 bytes), else we can use int (4 bytes).
-        let long_ords = total_point_count > i32::max_value() as i64;
+        let long_ords = total_point_count > i32::MAX as i64;
 
         let packed_bytes_length = num_dims * bytes_per_dim;
         // dimensional values (numDims * bytesPerDim) + ord (int or long) + docID (int)
@@ -970,7 +970,7 @@ impl<D: Directory> BKDWriter<D> {
             let mut first_diff_byte_delta: i32;
             if prefix < self.bytes_per_dim {
                 first_diff_byte_delta = (split_packed_values[address + prefix] as u32 as i32)
-                    - (last_split_values[(split_dim * self.bytes_per_dim + prefix)] as u32 as i32);
+                    - (last_split_values[split_dim * self.bytes_per_dim + prefix] as u32 as i32);
                 if negative_deltas[split_dim] {
                     first_diff_byte_delta *= -1;
                 }
@@ -1245,7 +1245,7 @@ impl<D: Directory> BKDWriter<D> {
     }
 
     fn check_max_leaf_node_count(&self, num_leaves: i32) -> Result<()> {
-        if (1 + self.bytes_per_dim as i32) * num_leaves > i32::max_value() - 64 {
+        if (1 + self.bytes_per_dim as i32) * num_leaves > i32::MAX - 64 {
             bail!(IllegalState(format!(
                 "too many nodes:increase max_points_in_leaf_node( currently {}) and reindex)",
                 self.max_points_in_leaf_node
@@ -1378,7 +1378,7 @@ impl<D: Directory> BKDWriter<D> {
             // dimension that has the least number of unique bytes at
             // commonPrefixLengths[dim], which makes compression more efficient
             let mut sorted_dim = 0;
-            let mut sorted_dim_cardinality = i32::max_value();
+            let mut sorted_dim_cardinality = i32::MAX;
 
             for dim in 0..self.num_dims {
                 if slices[dim].writer.point_type() != PointType::Heap {

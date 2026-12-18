@@ -22,7 +22,6 @@ use core::util::DocId;
 use error::ErrorKind::IllegalArgument;
 use error::Result;
 
-use std::f32;
 use std::fmt;
 
 /// A query that generates the union of documents produced by its subqueries, and that scores each

@@ -400,7 +400,7 @@ impl Lucene54DocValuesProducer {
         match entry.format {
             Lucene54DocValuesFormat::CONST_COMPRESSED => {
                 entry.min_value = meta.read_long()?;
-                if entry.count > i64::from(::std::i32::MAX) {
+                if entry.count > i64::from(i32::MAX) {
                     bail!(CorruptIndex(format!(
                         "illegal CONST_COMPRESSED count: {}",
                         entry.count

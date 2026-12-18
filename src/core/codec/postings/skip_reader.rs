@@ -519,7 +519,7 @@ impl Lucene50SkipReader {
         // numSkipped may overflow a signed int, so compare as unsigned.
         if self.num_skipped[ulevel] > i64::from(self.doc_count) {
             // this skip list is exhausted
-            self.skip_doc[ulevel] = i32::max_value();
+            self.skip_doc[ulevel] = i32::MAX;
             if self.number_of_skip_levels > level {
                 self.number_of_skip_levels = level;
             }

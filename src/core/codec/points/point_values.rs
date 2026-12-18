@@ -36,7 +36,7 @@ use std::sync::Arc;
 /// | `Vec<u8>` | `BinaryPoint` |
 ///
 /// Basic Rucene point types behave like their rust peers: for example `IntPoint` represents
-/// a signed `i32`, supporting values ranging from `i32::min_value()` to `i32::max_value()`,
+/// a signed `i32`, supporting values ranging from `i32::MIN` to `i32::MAX`,
 /// ordered consistent with `i32` ord. In addition to indexing support, point structs also
 /// contain static methods (such as {@link IntPoint#newRangeQuery(String, int, int)}) for
 /// creating common queries. For example:

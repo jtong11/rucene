@@ -23,7 +23,6 @@ use error::{Error, ErrorKind, Result};
 use num_cpus;
 
 use std::cmp::Ordering;
-use std::f64;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, SystemTime};
@@ -203,7 +202,7 @@ impl ConcurrentMergeSchedulerInner {
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
+    #[allow(clippy::mut_from_ref, invalid_reference_casting)]
     unsafe fn scheduler_mut(&self, _guard: &MutexGuard<()>) -> &mut ConcurrentMergeSchedulerInner {
         let scheduler =
             self as *const ConcurrentMergeSchedulerInner as *mut ConcurrentMergeSchedulerInner;
@@ -493,7 +492,8 @@ impl<D: Directory + Send + Sync + 'static, C: Codec, MP: MergePolicy> MergeThrea
         let scheduler_mut = unsafe { self.merge_scheduler.inner.scheduler_mut(&l) };
         scheduler_mut
             .merge_tasks
-            .drain_filter(|t| t.merge.id == one_merge.id);
+            .extract_if(.., |t| t.merge.id == one_merge.id)
+            .for_each(drop);
         scheduler_mut.update_merge_threads();
         // In case we had stalled indexing, we can now wake up
         // and possibly unstall:

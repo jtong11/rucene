@@ -290,7 +290,7 @@ pub fn get_mutable_by_format(
 pub fn max_value(bits_per_value: i32) -> i64 {
     debug_assert!(bits_per_value <= 64);
     if bits_per_value == 64 {
-        i64::max_value()
+        i64::MAX
     } else {
         !(-1i64 << bits_per_value)
     }
@@ -477,7 +477,7 @@ impl FormatAndBits {
         acceptable_overhead_ratio: f32,
     ) -> FormatAndBits {
         let value_count = if value_count == -1 {
-            i32::max_value()
+            i32::MAX
         } else {
             value_count
         };
@@ -531,8 +531,8 @@ impl FormatAndBits {
     }
 }
 
-pub const PACKED8_THREE_BLOCKS_MAX_SIZE: i32 = i32::max_value() / 3;
-pub const PACKED16_THREE_BLOCKS_MAX_SIZE: i32 = i32::max_value() / 3;
+pub const PACKED8_THREE_BLOCKS_MAX_SIZE: i32 = i32::MAX / 3;
+pub const PACKED16_THREE_BLOCKS_MAX_SIZE: i32 = i32::MAX / 3;
 
 /// A decoder for packed integers.
 pub trait PackedIntDecoder: PackedIntMeta + Send + Sync {
@@ -1237,7 +1237,7 @@ impl Mutable for Packed8ThreeBlocks {
     }
 }
 
-const PACKED_16THREE_MAX_SIZE: i32 = i32::max_value() / 3;
+const PACKED_16THREE_MAX_SIZE: i32 = i32::MAX / 3;
 
 pub struct Packed16ThreeBlocks {
     value_count: usize,
@@ -1374,7 +1374,7 @@ impl Packed64 {
             value_count,
             bits_per_value,
             blocks: vec![0i64; long_count],
-            mask_right: (u64::max_value() << (PACKED64_BLOCK_SIZE - bits_per_value as i32) >> // 无符号右移
+            mask_right: (u64::MAX << (PACKED64_BLOCK_SIZE - bits_per_value as i32) >> // 无符号右移
                 (PACKED64_BLOCK_SIZE - bits_per_value as i32)) as i64,
             bpv_minus_block_size: bits_per_value as i32 - PACKED64_BLOCK_SIZE,
         }
@@ -1411,7 +1411,7 @@ impl Packed64 {
             value_count,
             bits_per_value,
             blocks,
-            mask_right: (u64::max_value() << (PACKED64_BLOCK_SIZE - bits_per_value as i32)
+            mask_right: (u64::MAX << (PACKED64_BLOCK_SIZE - bits_per_value as i32)
                 >> (PACKED64_BLOCK_SIZE - bits_per_value as i32)) as i64,
             bpv_minus_block_size: bits_per_value as i32 - PACKED64_BLOCK_SIZE,
         })
@@ -1517,15 +1517,15 @@ impl Mutable for Packed64 {
         if end_bits <= 0 {
             // single block
             self.blocks[element_pos] = self.blocks[element_pos]
-                & ((self.mask_right << -end_bits) as u64 ^ u64::max_value()) as i64
+                & ((self.mask_right << -end_bits) as u64 ^ u64::MAX) as i64
                 | (value << -end_bits);
         } else {
             // two block
             self.blocks[element_pos] = self.blocks[element_pos]
-                & (((self.mask_right as u64) >> end_bits) ^ u64::max_value()) as i64
+                & (((self.mask_right as u64) >> end_bits) ^ u64::MAX) as i64
                 | value.unsigned_shift(end_bits as usize);
             self.blocks[element_pos + 1usize] = self.blocks[element_pos + 1usize]
-                & ((u64::max_value() >> end_bits) as i64)
+                & ((u64::MAX >> end_bits) as i64)
                 | (value << (i64::from(PACKED64_BLOCK_SIZE) - end_bits));
         }
     }
@@ -1651,7 +1651,7 @@ impl Packed64SingleBlock {
     pub fn new(value_count: usize, bits_per_value: usize) -> Packed64SingleBlock {
         debug_assert!(
             Self::is_supported(bits_per_value),
-            format!("Unsupported number of bits per value: {}", bits_per_value)
+            "Unsupported number of bits per value: {}", bits_per_value
         );
         let value_per_block = 64 / bits_per_value;
         let blocks = vec![0i64; Self::required_capacity(value_count, value_per_block)];
@@ -1882,7 +1882,7 @@ impl GrowableWriter {
 
     fn mask(bits_per_value: i32) -> i64 {
         if bits_per_value == 64 {
-            u64::max_value() as i64
+            u64::MAX as i64
         } else {
             max_value(bits_per_value)
         }
@@ -2629,10 +2629,10 @@ impl PackedIntDecoder for BulkOperationPacked {
 
     fn decode_long_to_int(&self, blocks: &[i64], values: &mut [i32], iterations: usize) {
         if self.bits_per_value > 32 {
-            panic!(format!(
+            panic!(
                 "Cannot decode {} -bits values into an i32 slice",
                 self.bits_per_value
-            ));
+            );
         }
 
         let mut bits_left = 64;
@@ -2815,10 +2815,10 @@ impl PackedIntDecoder for BulkOperationPackedSingleBlock {
 
     fn decode_long_to_int(&self, blocks: &[i64], values: &mut [i32], iterations: usize) {
         if self.bits_per_value > 32 {
-            panic!(format!(
+            panic!(
                 "Cannot decode {} -bits values into an i32 slice",
                 self.bits_per_value
-            ));
+            );
         }
         let mut values_offset = 0;
         for b in blocks.iter().take(iterations) {
@@ -2828,10 +2828,10 @@ impl PackedIntDecoder for BulkOperationPackedSingleBlock {
 
     fn decode_byte_to_int(&self, blocks: &[u8], values: &mut [i32], iterations: usize) {
         if self.bits_per_value > 32 {
-            panic!(format!(
+            panic!(
                 "Cannot decode {} -bits values into an i32 slice",
                 self.bits_per_value
-            ));
+            );
         }
         let mut values_offset = 0;
         for i in 0..iterations {
@@ -2985,9 +2985,6 @@ pub struct BlockPackedReaderIterator {
     value_count: i64,
     block_size: usize,
     pub values: Vec<i64>,
-    // 一下两个字段用于替代原始定义中的 `values_ref` 成员
-    values_offset: usize,
-    values_length: usize,
     blocks: Vec<u8>,
     off: usize,
     pub ord: i64,
@@ -3029,8 +3026,6 @@ impl BlockPackedReaderIterator {
             value_count,
             block_size,
             values,
-            values_offset: 0,
-            values_length: 0,
             blocks: vec![],
             off: block_size,
             ord: 0,

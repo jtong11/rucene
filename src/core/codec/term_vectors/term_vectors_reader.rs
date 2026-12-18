@@ -390,7 +390,6 @@ impl CompressingTermVectorsReader {
             } else {
                 positions.push(Vec::with_capacity(0));
             }
-            term_index += term_count;
         }
         let ord = self.reader.ord;
         self.reader

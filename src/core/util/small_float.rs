@@ -110,7 +110,7 @@ pub mod tests {
         for i in 0..256 {
             let f1 = origin_byte_to_float(i as u8);
             let f2 = SmallFloat::byte315_to_float(i as u8);
-            assert!((f1 - f2) < ::std::f32::EPSILON);
+            assert!((f1 - f2) < f32::EPSILON);
         }
     }
 }

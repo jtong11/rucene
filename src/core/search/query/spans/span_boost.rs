@@ -30,7 +30,6 @@ use core::util::{DocId, KeyedContext};
 use error::Result;
 
 use std::any::Any;
-use std::f32;
 use std::fmt;
 
 const SPAN_BOOST_QUERY: &str = "span_boost";
