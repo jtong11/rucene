@@ -42,3 +42,7 @@ tempfile = "3.0.8"
 # The release profile, used for `cargo build --release`
 [profile.release]
 debug = true
+debug-assertions = false
+
+[features]
+unstable = [] # useful for benches.

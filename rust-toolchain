@@ -1,1 +1,9 @@
-nightly-2020-03-12
+[toolchain]
+channel = "nightly-2021-11-28"
+profile = "default"
+
+# Cannot use `.toml` extension for this file.
+# Looks like a bug, inconsistent with the rustup book.
+# https://rust-lang.github.io/rustup/overrides.html
+# https://github.com/rust-lang/rustup/issues/2652
+
