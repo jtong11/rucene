@@ -345,6 +345,7 @@ impl<T: DocIdMergerSub> PartialOrd for DocIdMergerSubRef<T> {
 mod tests {
     use std::cmp::Ordering;
 
+    #[allow(dead_code)]
     struct TestDocIdMerger {
         mapped_doc_id: i32,
     }

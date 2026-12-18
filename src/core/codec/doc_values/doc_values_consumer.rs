@@ -1680,8 +1680,8 @@ impl OrdinalMap {
         let mut global_ord = 0;
         loop {
             if mte.next()?.is_some() {
-                let mut first_segment_index = i32::max_value() as usize;
-                let mut global_ord_delta = i64::max_value();
+                let mut first_segment_index = i32::MAX as usize;
+                let mut global_ord_delta = i64::MAX;
                 for i in 0..mte.num_top {
                     let segment_index = mte.subs[mte.top_indexes[i]].index;
                     let segment_ord = mte.subs[mte.top_indexes[i]].terms.as_mut().unwrap().ord()?;
@@ -1730,7 +1730,7 @@ impl OrdinalMap {
                 };
                 let monotonic_bits = deltas.ram_bytes_used_estimate() * 8;
                 let packed_bits = bits_required as i64 * deltas.size();
-                if deltas.size() < i32::max_value() as i64
+                if deltas.size() < i32::MAX as i64
                     && packed_bits as f32
                         <= monotonic_bits as f32 * (1.0 + acceptable_overhead_ratio)
                 {

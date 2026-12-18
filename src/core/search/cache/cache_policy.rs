@@ -53,7 +53,7 @@ impl<C: Codec> QueryCachingPolicy<C> for AlwaysCacheQueryCachingPolicy {
     }
 }
 
-const SENTINEL: u32 = u32::max_value();
+const SENTINEL: u32 = u32::MAX;
 
 /// A `QueryCachingPolicy` that tracks usage statistics of recently-used
 /// filters in order to decide on which filters are worth caching.

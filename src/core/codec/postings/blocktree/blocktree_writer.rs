@@ -959,7 +959,7 @@ impl PendingBlock {
             0,
             true,
             false,
-            i32::max_value() as u32,
+            i32::MAX as u32,
             ByteSequenceOutputFactory {},
             true,
             15,

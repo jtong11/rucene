@@ -53,6 +53,7 @@
 //! and then perform operations on the pointer as usual in a volatile way. This method works as all
 //! of the volatile wrapper types are the same size as their contained values.
 
+use std::cell::UnsafeCell;
 use std::ptr;
 
 /// A wrapper type around a volatile variable, which allows for volatile reads and writes
@@ -62,23 +63,18 @@ use std::ptr;
 /// The size of this struct is the same as the size of the contained type.
 #[derive(Debug)]
 #[repr(transparent)]
-pub struct Volatile<T: Copy>(T);
+pub struct Volatile<T: Copy>(UnsafeCell<T>);
+
+// Volatile reads and writes are the access protocol. `UnsafeCell` is not
+// `Sync` on its own; this restores the auto trait the plain field used to have.
+unsafe impl<T: Copy + Sync> Sync for Volatile<T> {}
 
 impl<T: Copy> Volatile<T> {
     /// Construct a new volatile instance wrapping the given value.
     ///
     /// This method never panics.
-    #[cfg(feature = "const_fn")]
-    pub const fn new(value: T) -> Volatile<T> {
-        Volatile(value)
-    }
-
-    /// Construct a new volatile instance wrapping the given value.
-    ///
-    /// This method never panics.
-    #[cfg(not(feature = "const_fn"))]
     pub fn new(value: T) -> Volatile<T> {
-        Volatile(value)
+        Volatile(UnsafeCell::new(value))
     }
 
     /// Performs a volatile read of the contained value, returning a copy
@@ -89,7 +85,7 @@ impl<T: Copy> Volatile<T> {
     /// This method never panics.
     pub fn read(&self) -> T {
         // UNSAFE: Safe, as we know that our internal value exists.
-        unsafe { ptr::read_volatile(&self.0) }
+        unsafe { ptr::read_volatile(self.0.get()) }
     }
 
     /// Performs a volatile write, setting the contained value to the given value `value`. Volatile
@@ -99,12 +95,10 @@ impl<T: Copy> Volatile<T> {
     ///
     /// This method never panics.
     ///
-    /// TODO, we force convert immutable reference to mutable pointer, because
-    /// we needn't guarantee the race condition if multi-write at the same time,
-    /// else we need to use Atomic instead
     pub fn write(&self, value: T) {
-        // UNSAFE: Safe, as we know that our internal value exists.
-        unsafe { ptr::write_volatile(&self.0 as *const T as *mut T, value) };
+        // UnsafeCell is the interior-mutability opt-in that makes a volatile
+        // write through `&self` defined. This still is not atomic.
+        unsafe { ptr::write_volatile(self.0.get(), value) };
     }
 
     /// Performs a volatile read of the contained value, passes a mutable reference to it to the
@@ -124,6 +118,6 @@ impl<T: Copy> Volatile<T> {
 
 impl<T: Copy> Clone for Volatile<T> {
     fn clone(&self) -> Self {
-        Volatile(self.read())
+        Volatile(UnsafeCell::new(self.read()))
     }
 }

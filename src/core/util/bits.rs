@@ -417,6 +417,7 @@ impl<T: LongValues> Bits for SparseBits<T> {
 
 impl<T: LongValues> BitsMut for SparseBits<T> {
     fn get(&mut self, index: usize) -> Result<bool> {
+        #[allow(invalid_reference_casting)]
         unsafe {
             let ctx = &self.ctx as *const _ as *mut _;
             self.get64(&mut *ctx, index as i64)

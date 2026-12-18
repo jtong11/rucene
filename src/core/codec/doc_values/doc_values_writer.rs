@@ -128,7 +128,7 @@ impl DocValuesWriter for DocValuesWriterEnum {
 
 /// Buffers up pending bytes per doc, then flushes when
 /// segment flushes.
-const MAX_ARRAY_LENGTH: usize = (i32::max_value() - 1024) as usize;
+const MAX_ARRAY_LENGTH: usize = (i32::MAX - 1024) as usize;
 // 32 KB block sizes for PagedBytes storage:
 const BLOCK_BITS: usize = 15;
 
@@ -949,7 +949,7 @@ impl DocValuesWriter for SortedDocValuesWriter {
     ) -> Result<Box<dyn SorterDocComparator>> {
         debug_assert!(self.final_ords.is_none() && self.final_ord_map.is_empty());
 
-        let mut data = vec![i32::min_value(); num_doc as usize];
+        let mut data = vec![i32::MIN; num_doc as usize];
         self.hash.sort();
         let value_count = self.hash.len();
 
@@ -1907,7 +1907,7 @@ impl NumericDocValuesFieldUpdates {
 impl DocValuesFieldUpdates for NumericDocValuesFieldUpdates {
     fn add(&mut self, doc: DocId, value: &DocValuesFieldUpdatesValue) -> Result<()> {
         // TODO: if the Sorter interface changes to take long indexes, we can remove that limitation
-        if self.size == i32::max_value() as usize {
+        if self.size == i32::MAX as usize {
             bail!(IllegalState(
                 "cannot support more than Integer.MAX_VALUE doc/value entries".into()
             ))
@@ -1946,7 +1946,7 @@ impl DocValuesFieldUpdates for NumericDocValuesFieldUpdates {
     fn merge(&mut self, other: &dyn DocValuesFieldUpdates) -> Result<()> {
         debug_assert!(other.doc_values_type() == self.doc_values_type());
         let other_updates = other.as_numeric();
-        if other_updates.size + self.size > i32::max_value() as usize {
+        if other_updates.size + self.size > i32::MAX as usize {
             bail!(IllegalState(format!(
                 "cannot support more than Integer.MAX_VALUE doc/value entries; size={} \
                  other.size={}",
@@ -2149,7 +2149,7 @@ impl BinaryDocValuesFieldUpdates {
 impl DocValuesFieldUpdates for BinaryDocValuesFieldUpdates {
     fn add(&mut self, doc: DocId, value: &DocValuesFieldUpdatesValue) -> Result<()> {
         // TODO: if the Sorter interface changes to take long indexes, we can remove that limitation
-        if self.size == i32::max_value() as usize {
+        if self.size == i32::MAX as usize {
             bail!(IllegalState(
                 "cannot support more than Integer.MAX_VALUE doc/value entries".into()
             ));
@@ -2190,7 +2190,7 @@ impl DocValuesFieldUpdates for BinaryDocValuesFieldUpdates {
     fn merge(&mut self, other: &dyn DocValuesFieldUpdates) -> Result<()> {
         debug_assert!(other.doc_values_type() == self.doc_values_type());
         let other_updates = other.as_binary();
-        if other_updates.size + self.size > i32::max_value() as usize {
+        if other_updates.size + self.size > i32::MAX as usize {
             bail!(IllegalState(format!(
                 "cannot support more than Integer.MAX_VALUE doc/value entries; size={} \
                  other.size={}",

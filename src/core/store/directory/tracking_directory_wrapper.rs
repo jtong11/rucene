@@ -62,6 +62,8 @@ where
     type IndexOutput = D::IndexOutput;
     type TempOutput = D::TempOutput;
 
+    delegate_filter_directory!(list_all, file_length, sync, sync_meta_data, copy_from, resolve);
+
     fn create_output(&self, name: &str, ctx: &IOContext) -> Result<Self::IndexOutput> {
         let output = self.directory.create_output(name, ctx)?;
         self.create_file_names.lock()?.insert(name.to_string());

@@ -346,7 +346,7 @@ impl BM25SimWeight {
 
         let boost_explanation = Explanation::new(true, self.boost, "boost".to_string(), vec![]);
         let boost_value = boost_explanation.value();
-        if (boost_value - 1.0).abs() < ::std::f64::EPSILON {
+        if (boost_value - 1.0).abs() < f64::EPSILON {
             subs.push(boost_explanation);
         }
 
@@ -423,27 +423,27 @@ mod tests {
         let term_stats = vec![TermStatistics::new(Vec::new(), 1, -1)];
         assert!(
             (BM25Similarity::idf(&term_stats, &collection_stats) - (8f64).ln())
-                < ::std::f64::EPSILON
+                < f64::EPSILON
         );
 
         let collection_stats = CollectionStatistics::new(String::from("world"), 0, 35, 32, -1, -1);
         let term_stats = vec![TermStatistics::new(Vec::new(), 1, -1)];
         assert!(
             (BM25Similarity::idf(&term_stats, &collection_stats) - (22f64).ln())
-                < ::std::f64::EPSILON
+                < f64::EPSILON
         );
     }
 
     #[test]
     fn test_avg_field_length() {
         let collection_stats = CollectionStatistics::new(String::from("world"), 0, 11, 5, 0, -1);
-        assert!((BM25Similarity::avg_field_length(&collection_stats) - 1f64) < ::std::f64::EPSILON);
+        assert!((BM25Similarity::avg_field_length(&collection_stats) - 1f64) < f64::EPSILON);
 
         let collection_stats = CollectionStatistics::new(String::from("world"), 0, 3, 2, 8, -1);
-        assert!((BM25Similarity::avg_field_length(&collection_stats) - 4f64) < ::std::f64::EPSILON);
+        assert!((BM25Similarity::avg_field_length(&collection_stats) - 4f64) < f64::EPSILON);
 
         let collection_stats = CollectionStatistics::new(String::from("world"), 0, 3, -1, 9, -1);
-        assert!((BM25Similarity::avg_field_length(&collection_stats) - 3f64) < ::std::f64::EPSILON);
+        assert!((BM25Similarity::avg_field_length(&collection_stats) - 3f64) < f64::EPSILON);
     }
 
     #[test]
@@ -453,7 +453,7 @@ mod tests {
         let bm25_sim = BM25Similarity::new(1.2, 0.75);
         let sim_weight = bm25_sim.compute_weight(&collection_stats, &term_stats, None, 1.0f64);
 
-        assert!((sim_weight.get_value_for_normalization() - 9.554_543_5f64) < ::std::f64::EPSILON);
+        assert!((sim_weight.get_value_for_normalization() - 9.554_543_5f64) < f64::EPSILON);
 
         let leaf_reader = MockLeafReader::new(1);
         let mut sim_scorer = sim_weight.sim_scorer(&leaf_reader).unwrap();

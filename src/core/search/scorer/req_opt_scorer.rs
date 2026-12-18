@@ -104,13 +104,13 @@ mod tests {
         assert_eq!(scorer.doc_id(), -1);
 
         assert_eq!(scorer.next(), 2);
-        assert!((scorer.score() - 6.0) < ::std::f64::EPSILON);
+        assert!((scorer.score() - 6.0) < f64::EPSILON);
 
         assert_eq!(scorer.next(), 3);
-        assert!((scorer.score() - 9.0) < ::std::f64::EPSILON);
+        assert!((scorer.score() - 9.0) < f64::EPSILON);
 
         assert_eq!(scorer.next(), 5);
-        assert!((scorer.score() - 20.0) < ::std::f64::EPSILON);
+        assert!((scorer.score() - 20.0) < f64::EPSILON);
 
         assert_eq!(scorer.next(), NO_MORE_DOCS);
     }

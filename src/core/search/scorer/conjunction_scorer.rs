@@ -186,15 +186,15 @@ mod tests {
     fn test_conjunction_scorer() {
         let mut scorer = create_conjunction_scorer();
         assert_eq!(scorer.doc_id(), -1);
-        assert!((scorer.score() + 3.0) < ::std::f64::EPSILON);
+        assert!((scorer.score() + 3.0) < f64::EPSILON);
 
         scorer.next();
         assert_eq!(scorer.doc_id(), 2);
-        assert!((scorer.score() - 6.0) < ::std::f64::EPSILON);
+        assert!((scorer.score() - 6.0) < f64::EPSILON);
 
         scorer.next();
         assert_eq!(scorer.doc_id(), 5);
-        assert!((scorer.score() - 15.0) < ::std::f64::EPSILON);
+        assert!((scorer.score() - 15.0) < f64::EPSILON);
 
         scorer.next();
         assert_eq!(scorer.doc_id(), NO_MORE_DOCS);

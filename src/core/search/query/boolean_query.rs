@@ -379,7 +379,7 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
             let result = Explanation::new(true, sum, "sum of:".to_string(), subs);
 
             let coord_factor = 1.0f64;
-            if (coord_factor - 1.0).abs() < ::std::f64::EPSILON {
+            if (coord_factor - 1.0).abs() < f64::EPSILON {
                 Ok(Explanation::new(
                     true,
                     sum * coord_factor,

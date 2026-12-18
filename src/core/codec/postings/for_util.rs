@@ -343,6 +343,7 @@ impl ForUtil {
             EncodeType::EF => {
                 let upper_bound = doc_in.read_vlong()?;
                 if ef_decoder.is_some() {
+                    #[allow(invalid_reference_casting)]
                     let encoder = unsafe {
                         &mut *(ef_decoder.as_mut().unwrap().get_encoder().as_ref()
                             as *const EliasFanoEncoder
@@ -425,7 +426,7 @@ impl ForUtil {
                     if doc_id < 0 {
                         doc_id = 0;
                     }
-                    let mut min_doc = i32::max_value();
+                    let mut min_doc = i32::MAX;
                     let mut max_doc = 0;
                     for i in 0..BLOCK_SIZE as usize {
                         doc_id += data[i];

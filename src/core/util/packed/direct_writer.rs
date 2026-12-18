@@ -39,7 +39,7 @@ impl<'a, O: IndexOutput> DirectWriter<'a, O> {
     pub fn new(output: &'a mut O, num_values: i64, bits_per_value: i32) -> DirectWriter<'a, O> {
         let encoder = bulk_operation_of(Format::Packed, bits_per_value as usize);
         let iterations = encoder.compute_iterations(
-            num_values.min(i32::max_value() as i64) as i32,
+            num_values.min(i32::MAX as i64) as i32,
             DEFAULT_BUFFER_SIZE,
         ) as usize;
         DirectWriter {

@@ -393,7 +393,7 @@ impl<D: Directory> PointWriter for OfflinePointWriter<D> {
             if self.long_ords {
                 output.write_long(ord)?;
             } else {
-                debug_assert!(ord <= <i32>::max_value() as i64);
+                debug_assert!(ord <= <i32>::MAX as i64);
                 output.write_int(ord as i32)?;
             }
         }

@@ -59,7 +59,7 @@ impl<'a, O: IndexOutput> DirectMonotonicWriter<'a, O> {
             buffer_size: 0,
             count: 0,
             finished: false,
-            previous: i64::min_value(),
+            previous: i64::MIN,
         })
     }
 

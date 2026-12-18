@@ -13,7 +13,6 @@
 
 use error::Result;
 
-use std;
 use std::cmp::min;
 use std::io::{Read, Write};
 

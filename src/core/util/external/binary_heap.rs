@@ -91,7 +91,7 @@ impl<T: Ord> BinaryHeapPub<T> {
         self.data.get(0)
     }
 
-    pub fn peek_mut(&mut self) -> Option<PeekMut<T>> {
+    pub fn peek_mut(&mut self) -> Option<PeekMut<'_, T>> {
         if self.is_empty() {
             None
         } else {

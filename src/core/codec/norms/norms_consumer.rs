@@ -88,11 +88,11 @@ impl<O: IndexOutput> Lucene53NormsConsumer<O> {
         max_value: i64,
         values: &mut impl ReusableIterator<Item = Result<Numeric>>,
     ) -> Result<()> {
-        let len = if min_value >= i8::min_value() as i64 && max_value <= i8::max_value() as i64 {
+        let len = if min_value >= i8::MIN as i64 && max_value <= i8::MAX as i64 {
             1
-        } else if min_value >= i16::min_value() as i64 && max_value <= i16::max_value() as i64 {
+        } else if min_value >= i16::MIN as i64 && max_value <= i16::MAX as i64 {
             2
-        } else if min_value >= i32::min_value() as i64 && max_value <= i32::max_value() as i64 {
+        } else if min_value >= i32::MIN as i64 && max_value <= i32::MAX as i64 {
             4
         } else {
             8
@@ -120,8 +120,8 @@ impl<O: IndexOutput> NormsConsumer for Lucene53NormsConsumer<O> {
         values: &mut impl ReusableIterator<Item = Result<Numeric>>,
     ) -> Result<()> {
         self.meta.write_vint(field_info.number as i32)?;
-        let mut min_value = i64::max_value();
-        let mut max_value = i64::min_value();
+        let mut min_value = i64::MAX;
+        let mut max_value = i64::MIN;
         let mut count = 0;
         while let Some(nv) = values.next() {
             let v = nv?.long_value();

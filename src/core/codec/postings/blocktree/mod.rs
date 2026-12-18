@@ -223,7 +223,7 @@ pub mod tests {
         assert!(term_iterator.seek_exact("mo".as_bytes()).unwrap());
 
         for _ in 0..1000 {
-            let ord: usize = rand::random();
+            let ord: usize = rand::random::<u64>() as usize;
             let ord = ord % terms.len();
             let term = &terms[ord];
 

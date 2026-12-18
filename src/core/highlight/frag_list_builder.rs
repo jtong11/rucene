@@ -17,7 +17,6 @@ use core::highlight::{
 use error::Result;
 
 use std::cmp::max;
-use std::i32;
 
 pub struct BaseFragListBuilder {
     margin: i32,

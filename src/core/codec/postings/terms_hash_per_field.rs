@@ -151,7 +151,7 @@ impl<T: PostingsArray + 'static> TermsHashPerFieldBase<T> {
                     .byte_pool_mut()
                     .new_slice(ByteBlockPool::FIRST_LEVEL_SIZE);
                 unsafe {
-                    (*self.int_pool).buffers[self.int_upto_idx][self.int_upto_start + i] =
+                    (&mut *self.int_pool).buffers[self.int_upto_idx][self.int_upto_start + i] =
                         (upto as isize + self.byte_pool().byte_offset) as i32;
                 }
             }
@@ -181,11 +181,11 @@ impl<T: PostingsArray + 'static> TermsHashPerFieldBase<T> {
                 // End of slice; allocate a new one
                 offset = self.byte_pool_mut().alloc_slice(byte_pool_idx, offset);
                 byte_pool_idx = self.byte_pool().buffer_upto as usize;
-                (*self.int_pool).buffers[self.int_upto_idx][self.int_upto_start + stream] =
+                (&mut *self.int_pool).buffers[self.int_upto_idx][self.int_upto_start + stream] =
                     (offset as isize + self.byte_pool().byte_offset) as i32;
             }
             self.byte_pool_mut().buffers[byte_pool_idx][offset] = b;
-            (*self.int_pool).buffers[self.int_upto_idx][self.int_upto_start + stream] += 1;
+            (&mut *self.int_pool).buffers[self.int_upto_idx][self.int_upto_start + stream] += 1;
         }
     }
 

@@ -231,8 +231,8 @@ impl<D: Directory> IndexFileDeleter<D> {
     /// in cases where the previous IndexWriter did not gracefully close/rollback (e.g.
     /// os/machine crashed or lost power).
     fn inflate_gens<C: Codec>(infos: &mut SegmentInfos<D, C>, files: Vec<&str>) -> Result<()> {
-        let mut max_segment_gen = i64::min_value();
-        let mut max_segment_name = i32::min_value();
+        let mut max_segment_gen = i64::MIN;
+        let mut max_segment_name = i32::MIN;
 
         // Confusingly, this is the union of live_docs, field infos, doc values
         // (and maybe others, in the future) gens.  This is somewhat messy,
@@ -488,7 +488,7 @@ impl<D: Directory> IndexFileDeleter<D> {
 
     fn filter_dv_update_files(&self, candidates: &mut Vec<&String>) {
         let dv_update_files: Vec<String> = candidates
-            .drain_filter(|f| -> bool {
+            .extract_if(.., |f| -> bool {
                 self.fnm_pattern.is_match(f) || self.dv_pattern.is_match(f)
             })
             .map(|f| f.clone())
@@ -502,7 +502,7 @@ impl<D: Directory> IndexFileDeleter<D> {
                 .unwrap()
                 .as_secs();
             to_deletes = old_dv_update_files
-                .drain_filter(|(x, _)| -> bool { *x < tm_now })
+                .extract_if(.., |(x, _)| -> bool { *x < tm_now })
                 .map(|(_, y)| y)
                 .collect();
             old_dv_update_files.push((tm_now + 60, dv_update_files));

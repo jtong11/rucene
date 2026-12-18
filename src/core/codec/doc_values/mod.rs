@@ -325,7 +325,7 @@ pub mod tests {
     #[test]
     fn test_sparse_long_values() {
         for _ in 0..5 {
-            let num_docs: usize = rand::random();
+            let num_docs: usize = rand::random::<u64>() as usize;
             let num_docs = num_docs % 100;
             let mut doc_ids: Vec<i64> = Vec::with_capacity(num_docs);
             let mut values: Vec<i64> = Vec::with_capacity(num_docs);
@@ -372,7 +372,7 @@ pub mod tests {
                 let exists = live_bits.get(doc_id as usize).unwrap();
                 assert_eq!(exists, doc_ids.binary_search(&doc_id).is_ok());
 
-                let rand: usize = rand::random();
+                let rand: usize = rand::random::<u64>() as usize;
                 doc_id += 1 + (rand % 3) as i64;
             }
 
@@ -410,7 +410,7 @@ pub mod tests {
                     assert_eq!(missing_value, value);
                 }
 
-                let rand: usize = rand::random();
+                let rand: usize = rand::random::<u64>() as usize;
                 doc_id += 1 + (rand % 3) as i64;
             }
         }
