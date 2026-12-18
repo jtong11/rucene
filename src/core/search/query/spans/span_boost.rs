@@ -25,12 +25,12 @@ use core::search::{
     query::Query, query::TermQuery, query::Weight, scorer::Scorer, similarity::SimScorer,
     similarity::SimWeight,
 };
-use core::util::{DocId, KeyedContext};
+use core::util::{DocId, KeyedContext, BM25_SIMILARITY_IDF};
 
 use error::Result;
 
 use std::any::Any;
-use std::f32;
+
 use std::fmt;
 
 const SPAN_BOOST_QUERY: &str = "span_boost";
@@ -38,12 +38,12 @@ const SPAN_BOOST_QUERY: &str = "span_boost";
 /// counterpart of `BoostQuery` for spans
 pub struct SpanBoostQuery {
     pub query: SpanBoostQueryEnum,
-    boost: f32,
+    boost: f64,
 }
 
 impl SpanBoostQuery {
-    pub fn new(query: SpanBoostQueryEnum, boost: f32) -> Self {
-        assert!((boost - 1.0f32).abs() > f32::EPSILON);
+    pub fn new(query: SpanBoostQueryEnum, boost: f64) -> Self {
+        assert!((boost - 1.0f64).abs() > f64::EPSILON);
         SpanBoostQuery { query, boost }
     }
 
@@ -54,7 +54,7 @@ impl SpanBoostQuery {
         SpanBoostWeight::new(self, searcher, true)
     }
 
-    pub fn boost(&self) -> f32 {
+    pub fn boost(&self) -> f64 {
         self.boost
     }
 }
@@ -81,7 +81,12 @@ impl<C: Codec> SpanQuery<C> for SpanBoostQuery {
     }
 
     fn ctx(&self) -> Option<KeyedContext> {
-        SpanQuery::<C>::ctx(&self.query)
+        let mut ctx = KeyedContext::default();
+        let ctx1 = SpanQuery::<C>::ctx(&self.query);
+        let w =
+            ctx1.map_or(0f64, |v| v.get_double(BM25_SIMILARITY_IDF).unwrap_or(0f64)) * self.boost;
+        ctx.set_double(BM25_SIMILARITY_IDF, w);
+        Some(ctx)
     }
 }
 
@@ -227,7 +232,7 @@ impl fmt::Display for SpanBoostQueryEnum {
 pub struct SpanBoostWeight<C: Codec> {
     sim_weight: Option<Box<dyn SimWeight<C>>>,
     weight: SpanBoostWeightEnum<C>,
-    boost: f32,
+    boost: f64,
 }
 
 impl<C: Codec> SpanBoostWeight<C> {
@@ -287,12 +292,12 @@ impl<C: Codec> Weight<C> for SpanBoostWeight<C> {
         SPAN_BOOST_QUERY
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         let b = boost * self.boost;
         self.do_normalize(norm, b)
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.do_value_for_normalization()
     }
 
@@ -372,7 +377,7 @@ impl<C: Codec> SpanWeight<C> for SpanBoostWeightEnum<C> {
         }
     }
 
-    fn do_value_for_normalization(&self) -> f32 {
+    fn do_value_for_normalization(&self) -> f64 {
         match self {
             SpanBoostWeightEnum::Term(w) => w.do_value_for_normalization(),
             SpanBoostWeightEnum::Gap(w) => w.do_value_for_normalization(),
@@ -381,7 +386,7 @@ impl<C: Codec> SpanWeight<C> for SpanBoostWeightEnum<C> {
         }
     }
 
-    fn do_normalize(&mut self, query_norm: f32, boost: f32) {
+    fn do_normalize(&mut self, query_norm: f64, boost: f64) {
         match self {
             SpanBoostWeightEnum::Term(w) => w.do_normalize(query_norm, boost),
             SpanBoostWeightEnum::Gap(w) => w.do_normalize(query_norm, boost),
@@ -449,7 +454,7 @@ impl<C: Codec> Weight<C> for SpanBoostWeightEnum<C> {
         }
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         match self {
             SpanBoostWeightEnum::Term(w) => w.normalize(norm, boost),
             SpanBoostWeightEnum::Gap(w) => w.normalize(norm, boost),
@@ -458,7 +463,7 @@ impl<C: Codec> Weight<C> for SpanBoostWeightEnum<C> {
         }
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         match self {
             SpanBoostWeightEnum::Term(w) => w.value_for_normalization(),
             SpanBoostWeightEnum::Gap(w) => w.value_for_normalization(),
@@ -494,5 +499,325 @@ impl<C: Codec> fmt::Display for SpanBoostWeightEnum<C> {
             SpanBoostWeightEnum::Or(w) => write!(f, "SpanBoostWeightEnum({})", w),
             SpanBoostWeightEnum::Near(w) => write!(f, "SpanBoostWeightEnum({})", w),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions, Term};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use core::search::query::spans::{SpanNearQuery, SpanNearQueryBuilder, SpanTermQuery};
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_span_boost_query() {
+        // create index directory
+        let dir_name = "/tmp/span_boost_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick red fox jumps over the sleepy cat";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox quick gox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown adult slave nice fox winde felt testcase gox quick jumps \
+                        over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown adult sick slave nice fox winde felt testcase fox quick \
+                        jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox quick jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_term_query3 =
+                SpanTermQuery::new(Term::new("title".into(), "cat".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                12,
+                false,
+            )
+            .unwrap();
+
+            let span_or_query = SpanOrQuery::new(vec![
+                SpanQueryEnum::Near(span_near_query),
+                SpanQueryEnum::Term(span_term_query3),
+            ])
+            .unwrap();
+
+            let span_boost_query =
+                SpanBoostQuery::new(SpanBoostQueryEnum::Or(span_or_query), 2.0f64);
+            println!("span_boost_query = {}", span_boost_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_boost_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 6);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let span_boost_weight =
+                SpanBoostWeight::new(&span_boost_query, &index_searcher, true).unwrap();
+            for reader in reader.leaves() {
+                let explanation = span_boost_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_boost_query =
+                SpanBoostQuery::new(SpanBoostQueryEnum::Term(span_term_query1), 2.0f64);
+            println!("span_boost_query = {}", span_boost_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_boost_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 5);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let span_boost_weight =
+                SpanBoostWeight::new(&span_boost_query, &index_searcher, true).unwrap();
+            for reader in reader.leaves() {
+                let explanation = span_boost_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = span_boost_weight.query_type();
+            assert_eq!(query_type, "span_boost");
+            let needs_scores = span_boost_weight.needs_scores();
+            assert_eq!(needs_scores, true);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                6,
+                true,
+            )
+            .unwrap();
+            let span_boost_query =
+                SpanBoostQuery::new(SpanBoostQueryEnum::Near(span_near_query), 2.0f64);
+            println!("span_boost_query = {}", span_boost_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_boost_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let span_boost_weight =
+                SpanBoostWeight::new(&span_boost_query, &index_searcher, true).unwrap();
+            println!("span_boost_weight = {}", span_boost_weight);
+            for reader in reader.leaves() {
+                let explanation = span_boost_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                12,
+                false,
+            )
+            .unwrap();
+            let span_boost_query =
+                SpanBoostQuery::new(SpanBoostQueryEnum::Near(span_near_query), 2.0f64);
+            println!("span_boost_query = {}", span_boost_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_boost_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 5);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let span_boost_weight =
+                SpanBoostWeight::new(&span_boost_query, &index_searcher, true).unwrap();
+            println!("span_boost_weight = {}", span_boost_weight);
+            for reader in reader.leaves() {
+                let explanation = span_boost_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "fox".as_bytes().to_vec()), None);
+
+            let span_near_query_builder = SpanNearQueryBuilder::new("title".into(), true);
+            let span_near_query_builder: SpanNearQueryBuilder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Term(span_term_query1))
+                .unwrap();
+            let span_near_query_builder: SpanNearQueryBuilder =
+                span_near_query_builder.add_gap(1).unwrap();
+            let span_near_query_builder: SpanNearQueryBuilder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Term(span_term_query2))
+                .unwrap();
+            let span_near_query: SpanNearQuery = span_near_query_builder.build();
+
+            let span_boost_query =
+                SpanBoostQuery::new(SpanBoostQueryEnum::Near(span_near_query), 2.0f64);
+            println!("span_boost_query = {}", span_boost_query);
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_boost_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 4);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let span_boost_weight =
+                SpanBoostWeight::new(&span_boost_query, &index_searcher, true).unwrap();
+            println!("span_boost_weight = {}", span_boost_weight);
+            for reader in reader.leaves() {
+                let explanation = span_boost_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

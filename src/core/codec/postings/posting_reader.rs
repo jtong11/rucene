@@ -23,13 +23,12 @@ use core::search::{DocIterator, Payload, NO_MORE_DOCS};
 use core::store::directory::Directory;
 use core::store::io::{DataInput, IndexInput};
 use core::util::UnsignedShift;
-use core::util::{Bits, DocId, FixedBitSet, ImmutableBitSet};
+use core::util::{DocId, FixedBitSet};
 
 use error::{ErrorKind::IllegalState, Result};
 
 use core::codec::postings::{PartialBlockDecoder, SIMDBlockDecoder};
-use core::util::packed::{EliasFanoDecoder, SIMD128Packer, SIMDPacker, NO_MORE_VALUES};
-use std::intrinsics::{likely, unlikely};
+use core::util::packed::{EliasFanoDecoder, SIMD128Packer, SIMDPacker};
 use std::sync::Arc;
 
 /// Filename extension for document number, frequencies, and skip data.
@@ -59,7 +58,12 @@ pub const VERSION_CURRENT: i32 = VERSION_START + 1;
 
 fn clone_option_index_input(input: &Option<Box<dyn IndexInput>>) -> Result<Box<dyn IndexInput>> {
     debug_assert!(input.is_some());
-    (*input.as_ref().unwrap()).clone()
+    if let Some(input) = input {
+        // input.clone()
+        (*input.as_ref()).clone()
+    } else {
+        bail!(IllegalState("input is none!".into()))
+    }
 }
 
 /// Concrete class that reads docId(maybe frq,pos,offset,payloads) list
@@ -512,7 +516,10 @@ impl BlockDocIterator {
         debug_assert!(left > 0);
         if left >= BLOCK_SIZE {
             self.partial_decode = true;
-            let doc_in = self.doc_in.as_mut().unwrap();
+            let doc_in = match self.doc_in.as_mut() {
+                Some(doc_in) => doc_in,
+                _ => bail!(IllegalState("doc_in is none!".into())),
+            };
             self.for_util.read_block(
                 doc_in.as_mut(),
                 &mut self.encoded,
@@ -546,7 +553,10 @@ impl BlockDocIterator {
             self.doc_delta_buffer[0] = self.singleton_doc_id;
             self.freq_buffer[0] = self.total_term_freq as i32;
         } else {
-            let doc_in = self.doc_in.as_mut().unwrap();
+            let doc_in = match self.doc_in.as_mut() {
+                Some(doc_in) => doc_in,
+                _ => bail!(IllegalState("doc_in is none!".into())),
+            };
             // Read vInts:
             read_vint_block(
                 doc_in.as_mut(),
@@ -563,7 +573,7 @@ impl BlockDocIterator {
     #[allow(dead_code)]
     #[inline(always)]
     fn decode_current_doc_delta(&mut self) -> i32 {
-        if likely(self.partial_decode) {
+        if self.partial_decode {
             self.partial_doc_deltas.next()
         } else {
             self.doc_delta_buffer[self.doc_buffer_upto as usize]
@@ -573,7 +583,7 @@ impl BlockDocIterator {
     #[allow(dead_code)]
     #[inline(always)]
     fn decode_current_freq(&mut self) -> i32 {
-        if likely(self.partial_decode && self.needs_freq) {
+        if self.partial_decode && self.needs_freq {
             self.partial_freqs.get(self.doc_buffer_upto as usize)
         } else {
             self.freq_buffer[self.doc_buffer_upto as usize]
@@ -582,25 +592,25 @@ impl BlockDocIterator {
 }
 
 impl PostingIterator for BlockDocIterator {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         debug_assert!(self.freq > 0);
-        Ok(self.freq)
+        self.freq
     }
 
-    fn next_position(&mut self) -> Result<i32> {
-        Ok(-1)
+    fn next_position(&mut self) -> i32 {
+        -1
     }
 
-    fn start_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn start_offset(&self) -> i32 {
+        -1
     }
 
-    fn end_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn end_offset(&self) -> i32 {
+        -1
     }
 
-    fn payload(&self) -> Result<Payload> {
-        Ok(Payload::new())
+    fn payload(&self) -> Payload {
+        Payload::new()
     }
 }
 
@@ -609,33 +619,20 @@ impl DocIterator for BlockDocIterator {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         if self.doc_upto == self.doc_freq {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         if self.doc_buffer_upto == BLOCK_SIZE {
-            self.refill_docs()?;
+            if let Err(_e) = self.refill_docs() {
+                self.doc = NO_MORE_DOCS;
+                return self.doc;
+            }
         }
 
         // set doc id
-        self.doc = match self.encode_type {
-            EncodeType::PF => self.accum + self.doc_delta_buffer[self.doc_buffer_upto as usize],
-            EncodeType::EF => {
-                self.ef_decoder.as_mut().unwrap().next_value() as i32 + 1 + self.ef_base_doc
-            }
-
-            EncodeType::BITSET => {
-                self.bits_index = self.doc_bits.next_set_bit(self.bits_index as usize);
-                let doc = self.bits_min_doc + self.bits_index;
-                self.bits_index += 1;
-                doc
-            }
-
-            _ => {
-                unimplemented!();
-            }
-        };
+        self.doc = self.accum + self.doc_delta_buffer[self.doc_buffer_upto as usize];
 
         self.accum = self.doc;
         self.doc_upto += 1;
@@ -643,13 +640,13 @@ impl DocIterator for BlockDocIterator {
         // set doc freq
         self.freq = self.freq_buffer[self.doc_buffer_upto as usize];
         self.doc_buffer_upto += 1;
-        Ok(self.doc)
+        self.doc
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
-        if unlikely(target == NO_MORE_DOCS) {
+    fn advance(&mut self, target: DocId) -> DocId {
+        if target == NO_MORE_DOCS {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         // TODO: make frq block load lazy/skippable
         // current skip docID < docIDs generated from current buffer <= next skip docID
@@ -658,7 +655,7 @@ impl DocIterator for BlockDocIterator {
             if self.skipper.is_none() {
                 // Lazy init: first time this enum has ever been used for skipping
                 self.skipper = Some(Lucene50SkipReader::new(
-                    clone_option_index_input(&self.doc_in)?,
+                    clone_option_index_input(&self.doc_in).unwrap(),
                     MAX_SKIP_LEVELS,
                     self.index_has_pos,
                     self.index_has_offsets,
@@ -672,19 +669,22 @@ impl DocIterator for BlockDocIterator {
                 debug_assert_ne!(self.skip_offset, -1);
                 // This is the first time this enum has skipped
                 // since reset() was called; load the skip data:
-                skipper.init(
+                if let Err(_e) = skipper.init(
                     self.doc_term_start_fp + self.skip_offset,
                     self.doc_term_start_fp,
                     0,
                     0,
                     self.doc_freq,
-                )?;
+                ) {
+                    self.doc = NO_MORE_DOCS;
+                    return self.doc;
+                }
                 self.skipped = true;
             }
 
             // always plus one to fix the result, since skip position in Lucene50SkipReader
             // is a little different from MultiLevelSkipListReader
-            let new_doc_upto = skipper.skip_to(target)? + 1;
+            let new_doc_upto = skipper.skip_to(target).unwrap() + 1;
 
             if new_doc_upto > self.doc_upto {
                 // Skipper moved
@@ -694,9 +694,16 @@ impl DocIterator for BlockDocIterator {
                 // Force to read next block
                 self.doc_buffer_upto = BLOCK_SIZE;
                 self.accum = skipper.doc(); // actually, this is just lastSkipEntry
-                self.doc_in.as_mut().unwrap().seek(skipper.doc_pointer())?; // now point to the
-                                                                            // block we want to
-                                                                            // search
+                if let Some(doc_in) = self.doc_in.as_mut() {
+                    if let Err(_e) = doc_in.seek(skipper.doc_pointer()) {
+                        self.doc = NO_MORE_DOCS;
+                        return self.doc;
+                    } // now point to the block we want to search
+                } else {
+                    // bail!(IllegalState("doc_in is none".into()));
+                    self.doc = NO_MORE_DOCS;
+                    return self.doc;
+                }
             }
             // next time we call advance, this is used to
             // foresee whether skipper is necessary.
@@ -704,88 +711,37 @@ impl DocIterator for BlockDocIterator {
         }
         if self.doc_upto == self.doc_freq {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         if self.doc_buffer_upto == BLOCK_SIZE {
-            self.refill_docs()?;
+            if let Err(_e) = self.refill_docs() {
+                self.doc = NO_MORE_DOCS;
+                return self.doc;
+            }
         }
 
-        self.doc = match self.encode_type {
-            EncodeType::PF => {
-                // Now scan... this is an inlined/pared down version
-                // of nextDoc():
-                loop {
-                    self.accum += self.doc_delta_buffer[self.doc_buffer_upto as usize];
-                    self.doc_upto += 1;
+        self.doc = {
+            // Now scan... this is an inlined/pared down version
+            // of nextDoc():
+            loop {
+                self.accum += self.doc_delta_buffer[self.doc_buffer_upto as usize];
+                self.doc_upto += 1;
 
-                    if self.accum >= target {
-                        break;
-                    }
-                    self.doc_buffer_upto += 1;
-                    if self.doc_upto == self.doc_freq {
-                        self.doc = NO_MORE_DOCS;
-                        return Ok(self.doc);
-                    }
+                if self.accum >= target {
+                    break;
                 }
-                self.accum
-            }
-
-            EncodeType::EF => {
-                let decoder = self.ef_decoder.as_mut().unwrap();
-                let doc = decoder.advance_to_value((target - 1 - self.ef_base_doc) as i64);
-                if doc == NO_MORE_VALUES {
+                self.doc_buffer_upto += 1;
+                if self.doc_upto == self.doc_freq {
                     self.doc = NO_MORE_DOCS;
-                    return Ok(self.doc);
+                    return self.doc;
                 }
-                self.doc_buffer_upto = decoder.current_index()? as i32;
-                self.doc_upto = self.ef_base_total + self.doc_buffer_upto + 1;
-                self.accum = doc as i32 + 1 + self.ef_base_doc;
-                self.accum
             }
-
-            EncodeType::BITSET => {
-                if target < self.bits_min_doc {
-                    self.accum = self.bits_min_doc;
-                    self.bits_index = 1;
-                    self.doc_buffer_upto = 0;
-                } else {
-                    let mut index = target - self.bits_min_doc;
-                    if index >= self.doc_bits.num_bits as i32 {
-                        self.doc = NO_MORE_DOCS;
-                        return Ok(NO_MORE_DOCS);
-                    }
-                    let find = self.doc_bits.get(index as usize)?;
-                    self.accum = if find {
-                        target
-                    } else {
-                        index = self.doc_bits.next_set_bit(index as usize);
-                        if index == NO_MORE_DOCS {
-                            self.doc = NO_MORE_DOCS;
-                            return Ok(NO_MORE_DOCS);
-                        }
-                        self.bits_min_doc + index
-                    };
-                    self.doc_buffer_upto = self.doc_bits.count_ones_before_index2(
-                        self.doc_buffer_upto,
-                        self.bits_index as usize,
-                        index as usize,
-                    ) as i32;
-                    // self.doc_buffer_upto =
-                    // self.doc_bits.count_ones_before_index(index as usize) as i32;
-                    self.bits_index = index + 1;
-                }
-                self.doc_upto = self.ef_base_total + self.doc_buffer_upto + 1;
-                self.accum
-            }
-
-            _ => {
-                unimplemented!();
-            }
+            self.accum
         };
 
         self.freq = self.freq_buffer[self.doc_buffer_upto as usize];
         self.doc_buffer_upto += 1;
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -829,7 +785,10 @@ impl SIMDBlockDocIterator {
         debug_assert!(left > 0);
         if left >= BLOCK_SIZE {
             self.doc_iter.partial_decode = true;
-            let doc_in = self.doc_iter.doc_in.as_mut().unwrap();
+            let doc_in = match self.doc_iter.doc_in.as_mut() {
+                Some(doc_in) => doc_in,
+                _ => bail!(IllegalState("doc_iter.doc_in is none!".into())),
+            };
             self.doc_iter
                 .for_util
                 .read_block_by_simd(doc_in.as_mut(), &mut self.simd_doc_deltas)?;
@@ -851,7 +810,10 @@ impl SIMDBlockDocIterator {
             self.doc_iter.doc_delta_buffer[0] = self.doc_iter.singleton_doc_id;
             self.doc_iter.freq_buffer[0] = self.doc_iter.total_term_freq as i32;
         } else {
-            let doc_in = self.doc_iter.doc_in.as_mut().unwrap();
+            let doc_in = match self.doc_iter.doc_in.as_mut() {
+                Some(doc_in) => doc_in,
+                _ => bail!(IllegalState("doc_iter.doc_in is none!".into())),
+            };
             // Read vInts:
             read_vint_block(
                 doc_in.as_mut(),
@@ -871,13 +833,13 @@ impl DocIterator for SIMDBlockDocIterator {
         self.doc_iter.doc_id()
     }
 
-    fn next(&mut self) -> Result<DocId> {
-        if unlikely(self.doc_iter.doc_upto == self.doc_iter.doc_freq) {
+    fn next(&mut self) -> DocId {
+        if self.doc_iter.doc_upto == self.doc_iter.doc_freq {
             self.doc_iter.doc = NO_MORE_DOCS;
-            return Ok(self.doc_iter.doc);
+            return self.doc_iter.doc;
         }
-        if unlikely(self.doc_iter.doc_buffer_upto == BLOCK_SIZE) {
-            if unlikely(self.doc_iter.doc < 0) {
+        if self.doc_iter.doc_buffer_upto == BLOCK_SIZE {
+            if self.doc_iter.doc < 0 {
                 self.doc_iter.accum = 0;
                 self.total_base = 0;
                 self.simd_doc_deltas.reset_delta_base(0);
@@ -886,9 +848,12 @@ impl DocIterator for SIMDBlockDocIterator {
                 self.total_base = self.doc_iter.doc_upto;
                 self.simd_doc_deltas.reset_delta_base(self.doc_iter.accum);
             }
-            self.refill_docs()?;
+            if let Err(_e) = self.refill_docs() {
+                self.doc_iter.doc = NO_MORE_DOCS;
+                return self.doc_iter.doc;
+            }
         }
-        self.doc_iter.doc = if likely(self.doc_iter.partial_decode) {
+        self.doc_iter.doc = if self.doc_iter.partial_decode {
             self.doc_iter.accum = self.simd_doc_deltas.next();
             self.doc_iter.accum
         } else {
@@ -900,13 +865,13 @@ impl DocIterator for SIMDBlockDocIterator {
         self.doc_iter.freq = self.doc_iter.decode_current_freq();
         self.doc_iter.doc_buffer_upto += 1;
         self.doc_iter.doc_upto += 1;
-        Ok(self.doc_iter.doc)
+        self.doc_iter.doc
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
-        if unlikely(target == NO_MORE_DOCS) {
+    fn advance(&mut self, target: DocId) -> DocId {
+        if target == NO_MORE_DOCS {
             self.doc_iter.doc = NO_MORE_DOCS;
-            return Ok(self.doc_iter.doc);
+            return self.doc_iter.doc;
         }
         // TODO: make frq block load lazy/skippable
         // current skip docID < docIDs generated from current buffer <= next skip docID
@@ -915,7 +880,7 @@ impl DocIterator for SIMDBlockDocIterator {
             if self.doc_iter.skipper.is_none() {
                 // Lazy init: first time this enum has ever been used for skipping
                 self.doc_iter.skipper = Some(Lucene50SkipReader::new(
-                    clone_option_index_input(&self.doc_iter.doc_in)?,
+                    clone_option_index_input(&self.doc_iter.doc_in).unwrap(),
                     MAX_SKIP_LEVELS,
                     self.doc_iter.index_has_pos,
                     self.doc_iter.index_has_offsets,
@@ -929,19 +894,22 @@ impl DocIterator for SIMDBlockDocIterator {
                 debug_assert_ne!(self.doc_iter.skip_offset, -1);
                 // This is the first time this enum has skipped
                 // since reset() was called; load the skip data:
-                skipper.init(
+                if let Err(_e) = skipper.init(
                     self.doc_iter.doc_term_start_fp + self.doc_iter.skip_offset,
                     self.doc_iter.doc_term_start_fp,
                     0,
                     0,
                     self.doc_iter.doc_freq,
-                )?;
+                ) {
+                    self.doc_iter.doc = NO_MORE_DOCS;
+                    return self.doc_iter.doc;
+                }
                 self.doc_iter.skipped = true;
             }
 
             // always plus one to fix the result, since skip position in Lucene50SkipReader
             // is a little different from MultiLevelSkipListReader
-            let new_doc_upto = skipper.skip_to(target)? + 1;
+            let new_doc_upto = skipper.skip_to(target).unwrap() + 1;
 
             if new_doc_upto >= self.doc_iter.doc_upto {
                 // Skipper moved
@@ -951,13 +919,15 @@ impl DocIterator for SIMDBlockDocIterator {
                 // Force to read next block
                 self.doc_iter.doc_buffer_upto = BLOCK_SIZE;
                 self.doc_iter.accum = skipper.doc(); // actually, this is just lastSkipEntry
-                self.doc_iter
-                    .doc_in
-                    .as_mut()
-                    .unwrap()
-                    .seek(skipper.doc_pointer())?; // now point to the
-                                                   // block we want to
-                                                   // search
+                if let Some(doc_in) = self.doc_iter.doc_in.as_mut() {
+                    doc_in.seek(skipper.doc_pointer()).unwrap(); // now point to the
+                                                                 // block we want to
+                                                                 // search
+                } else {
+                    // bail!(IllegalState("doc_iter.doc_in is none!".into()));
+                    self.doc_iter.doc = NO_MORE_DOCS;
+                    return self.doc_iter.doc;
+                }
             }
             // next time we call advance, this is used to
             // foresee whether skipper is necessary.
@@ -965,11 +935,11 @@ impl DocIterator for SIMDBlockDocIterator {
         }
         if self.doc_iter.doc_upto == self.doc_iter.doc_freq {
             self.doc_iter.doc = NO_MORE_DOCS;
-            return Ok(self.doc_iter.doc);
+            return self.doc_iter.doc;
         }
 
-        if unlikely(self.doc_iter.doc_buffer_upto == BLOCK_SIZE) {
-            if unlikely(self.doc_iter.accum <= 0) {
+        if self.doc_iter.doc_buffer_upto == BLOCK_SIZE {
+            if self.doc_iter.accum <= 0 {
                 // self.doc_iter.accum = 0;
                 self.total_base = 0;
                 self.simd_doc_deltas.reset_delta_base(0);
@@ -978,15 +948,18 @@ impl DocIterator for SIMDBlockDocIterator {
                 self.total_base = self.doc_iter.doc_upto;
                 self.simd_doc_deltas.reset_delta_base(self.doc_iter.accum);
             }
-            self.refill_docs()?;
+            if let Err(_e) = self.refill_docs() {
+                self.doc_iter.doc = NO_MORE_DOCS;
+                return self.doc_iter.doc;
+            }
         }
 
-        if likely(self.doc_iter.partial_decode) {
+        if self.doc_iter.partial_decode {
             // let (doc, pos) = self.simd_doc_deltas.advance_by_binary_search(target);
             let (doc, pos) = self.simd_doc_deltas.advance(target);
             self.doc_iter.doc = doc;
-            if unlikely(doc == NO_MORE_DOCS) {
-                return Ok(NO_MORE_DOCS);
+            if doc == NO_MORE_DOCS {
+                return NO_MORE_DOCS;
             }
             self.doc_iter.doc_buffer_upto = pos as i32;
             self.doc_iter.doc_upto = self.total_base + pos as i32 + 1;
@@ -1002,14 +975,14 @@ impl DocIterator for SIMDBlockDocIterator {
                 self.doc_iter.doc_buffer_upto += 1;
                 if self.doc_iter.doc_upto == self.doc_iter.doc_freq {
                     self.doc_iter.doc = NO_MORE_DOCS;
-                    return Ok(self.doc_iter.doc);
+                    return self.doc_iter.doc;
                 }
             }
             self.doc_iter.doc = self.doc_iter.accum;
         }
         self.doc_iter.freq = self.doc_iter.decode_current_freq();
         self.doc_iter.doc_buffer_upto += 1;
-        Ok(self.doc_iter.doc)
+        self.doc_iter.doc
     }
 
     fn cost(&self) -> usize {
@@ -1018,23 +991,23 @@ impl DocIterator for SIMDBlockDocIterator {
 }
 
 impl PostingIterator for SIMDBlockDocIterator {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         self.doc_iter.freq()
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         self.doc_iter.next_position()
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         self.doc_iter.start_offset()
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn end_offset(&self) -> i32 {
         self.doc_iter.end_offset()
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         self.doc_iter.payload()
     }
 }
@@ -1240,7 +1213,10 @@ impl BlockPostingIterator {
 
         let left = self.doc_freq - self.doc_upto;
         if left >= BLOCK_SIZE {
-            let doc_in = self.doc_in.as_mut().unwrap();
+            let doc_in = match self.doc_in.as_mut() {
+                Some(doc_in) => doc_in,
+                _ => bail!(IllegalState("doc_in is none!".into())),
+            };
             self.for_util.read_block(
                 doc_in.as_mut(),
                 &mut self.encoded,
@@ -1269,7 +1245,10 @@ impl BlockPostingIterator {
             self.freq_buffer[0] = self.total_term_freq as i32;
         } else {
             // Read vInts:
-            let doc_in = self.doc_in.as_mut().unwrap();
+            let doc_in = match self.doc_in.as_mut() {
+                Some(doc_in) => doc_in,
+                _ => bail!(IllegalState("doc_in is none!".into())),
+            };
             read_vint_block(
                 doc_in.as_mut(),
                 &mut self.doc_delta_buffer,
@@ -1350,14 +1329,16 @@ impl BlockPostingIterator {
 }
 
 impl PostingIterator for BlockPostingIterator {
-    fn freq(&self) -> Result<i32> {
-        Ok(self.freq)
+    fn freq(&self) -> i32 {
+        self.freq
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         debug_assert!(self.pos_pending_count > 0);
         if self.pos_pending_fp != -1 {
-            self.pos_in.seek(self.pos_pending_fp)?;
+            if let Err(_e) = self.pos_in.seek(self.pos_pending_fp) {
+                return -1;
+            }
             self.pos_pending_fp = -1;
 
             // Force buffer refill:
@@ -1365,30 +1346,34 @@ impl PostingIterator for BlockPostingIterator {
         }
 
         if self.pos_pending_count > self.freq {
-            self.skip_positions()?;
+            if let Err(_e) = self.skip_positions() {
+                return -1;
+            }
             self.pos_pending_count = self.freq;
         }
 
         if self.pos_buffer_upto == BLOCK_SIZE {
-            self.refill_positions()?;
+            if let Err(_e) = self.refill_positions() {
+                return -1;
+            }
             self.pos_buffer_upto = 0;
         }
         self.position += self.pos_delta_buffer[self.pos_buffer_upto as usize];
         self.pos_buffer_upto += 1;
         self.pos_pending_count -= 1;
-        Ok(self.position)
+        self.position
     }
 
-    fn start_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn start_offset(&self) -> i32 {
+        -1
     }
 
-    fn end_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn end_offset(&self) -> i32 {
+        -1
     }
 
-    fn payload(&self) -> Result<Payload> {
-        Ok(Payload::new())
+    fn payload(&self) -> Payload {
+        Payload::new()
     }
 }
 
@@ -1397,33 +1382,19 @@ impl DocIterator for BlockPostingIterator {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         if self.doc_upto == self.doc_freq {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         if self.doc_buffer_upto == BLOCK_SIZE {
-            self.refill_docs()?;
+            if let Err(_e) = self.refill_docs() {
+                self.doc = NO_MORE_DOCS;
+                return self.doc;
+            }
         }
         // set doc id
-        self.doc = match self.encode_type {
-            EncodeType::PF => self.accum + self.doc_delta_buffer[self.doc_buffer_upto as usize],
-
-            EncodeType::EF => {
-                self.ef_decoder.as_mut().unwrap().next_value() as i32 + 1 + self.ef_base_doc
-            }
-
-            EncodeType::BITSET => {
-                self.bits_index = self.doc_bits.next_set_bit(self.bits_index as usize);
-                let doc = self.bits_min_doc + self.bits_index;
-                self.bits_index += 1;
-                doc
-            }
-
-            _ => {
-                unimplemented!();
-            }
-        };
+        self.doc = self.accum + self.doc_delta_buffer[self.doc_buffer_upto as usize];
 
         self.accum = self.doc;
 
@@ -1433,13 +1404,13 @@ impl DocIterator for BlockPostingIterator {
         self.doc_upto += 1;
 
         self.position = 0;
-        Ok(self.doc)
+        self.doc
     }
 
-    fn advance(&mut self, target: DocId) -> Result<i32> {
-        if unlikely(target == NO_MORE_DOCS) {
+    fn advance(&mut self, target: DocId) -> i32 {
+        if target == NO_MORE_DOCS {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         // TODO: make frq block load lazy/skippable
 
@@ -1447,7 +1418,7 @@ impl DocIterator for BlockPostingIterator {
             if self.skipper.is_none() {
                 // Lazy init: first time this enum has ever been used for skipping
                 self.skipper = Some(Lucene50SkipReader::new(
-                    clone_option_index_input(&self.doc_in)?,
+                    clone_option_index_input(&self.doc_in).unwrap(),
                     MAX_SKIP_LEVELS,
                     self.index_has_pos,
                     self.index_has_offsets,
@@ -1460,19 +1431,22 @@ impl DocIterator for BlockPostingIterator {
             if !self.skipped {
                 // This is the first time this enum has skipped
                 // since reset() was called; load the skip data:
-                skipper.init(
+                if let Err(_e) = skipper.init(
                     self.doc_term_start_fp + self.skip_offset,
                     self.doc_term_start_fp,
                     self.pos_term_start_fp,
                     self.pay_term_start_fp,
                     self.doc_freq,
-                )?;
+                ) {
+                    self.doc = NO_MORE_DOCS;
+                    return self.doc;
+                }
                 self.skipped = true;
             }
 
             // always plus one to fix the result, since skip position in Lucene50SkipReader
             // is a little different from MultiLevelSkipListReader
-            let new_doc_upto: i32 = skipper.skip_to(target)? + 1;
+            let new_doc_upto: i32 = skipper.skip_to(target).unwrap() + 1;
 
             if new_doc_upto > self.doc_upto {
                 // Skipper moved
@@ -1482,7 +1456,16 @@ impl DocIterator for BlockPostingIterator {
                 // Force to read next block
                 self.doc_buffer_upto = BLOCK_SIZE;
                 self.accum = skipper.doc(); // actually, this is just lastSkipEntry
-                self.doc_in.as_mut().unwrap().seek(skipper.doc_pointer())?; // now point to the block we want to search
+                if let Some(doc_in) = self.doc_in.as_mut() {
+                    if let Err(_e) = doc_in.seek(skipper.doc_pointer()) {
+                        self.doc = NO_MORE_DOCS;
+                        return self.doc;
+                    } // now point to the block we want to search
+                } else {
+                    // bail!(IllegalState("doc_in is none!".into()));
+                    self.doc = NO_MORE_DOCS;
+                    return self.doc;
+                }
                 self.pos_pending_fp = skipper.pos_pointer();
                 self.pos_pending_count = skipper.pos_buffer_upto();
             }
@@ -1492,98 +1475,38 @@ impl DocIterator for BlockPostingIterator {
         }
         if self.doc_upto == self.doc_freq {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         if self.doc_buffer_upto == BLOCK_SIZE {
-            self.refill_docs()?;
+            if let Err(_e) = self.refill_docs() {
+                self.doc = NO_MORE_DOCS;
+                return self.doc;
+            }
         }
 
-        self.doc = match self.encode_type {
-            EncodeType::PF => {
-                // Now scan... this is an inlined/pared down version
-                // of nextDoc():
-                loop {
-                    self.accum += self.doc_delta_buffer[self.doc_buffer_upto as usize];
-                    self.freq = self.freq_buffer[self.doc_buffer_upto as usize];
-                    self.pos_pending_count += self.freq;
-                    self.doc_buffer_upto += 1;
-                    self.doc_upto += 1;
-
-                    if self.accum >= target {
-                        break;
-                    }
-                    if self.doc_upto == self.doc_freq {
-                        self.doc = NO_MORE_DOCS;
-                        return Ok(self.doc);
-                    }
-                }
-                self.accum
-            }
-
-            EncodeType::EF => {
-                let decoder = self.ef_decoder.as_mut().unwrap();
-                let doc = decoder.advance_to_value((target - 1 - self.ef_base_doc) as i64);
-                if doc == NO_MORE_VALUES {
-                    self.doc = NO_MORE_DOCS;
-                    return Ok(self.doc);
-                }
-
-                let current_index = decoder.current_index()? as i32;
-                for i in self.doc_buffer_upto..=current_index {
-                    self.pos_pending_count += self.freq_buffer[i as usize];
-                }
-                self.freq = self.freq_buffer[current_index as usize];
-                self.doc_buffer_upto = current_index + 1;
-                self.doc_upto = self.ef_base_total + self.doc_buffer_upto;
-                self.accum = doc as i32 + 1 + self.ef_base_doc;
-                self.accum
-            }
-
-            EncodeType::BITSET => {
-                if target < self.bits_min_doc {
-                    self.accum = self.bits_min_doc;
-                    self.bits_index = 1;
-                    self.doc_buffer_upto = 0;
-                } else {
-                    let mut index = target - self.bits_min_doc;
-                    if index >= self.doc_bits.num_bits as i32 {
-                        self.doc = NO_MORE_DOCS;
-                        return Ok(NO_MORE_DOCS);
-                    }
-                    let find = self.doc_bits.get(index as usize)?;
-                    // self.bits_index = index + 1;
-                    self.accum = if find {
-                        target
-                    } else {
-                        index = self.doc_bits.next_set_bit(index as usize);
-                        if index == NO_MORE_DOCS {
-                            self.doc = NO_MORE_DOCS;
-                            return Ok(NO_MORE_DOCS);
-                        }
-                        self.bits_min_doc + index
-                    };
-                    self.doc_buffer_upto = self.doc_bits.count_ones_before_index2(
-                        self.doc_buffer_upto,
-                        self.bits_index as usize,
-                        index as usize,
-                    ) as i32;
-                    // self.doc_buffer_upto =
-                    // self.doc_bits.count_ones_before_index(index as usize) as i32;
-                    self.bits_index = index + 1;
-                }
+        self.doc = {
+            // Now scan... this is an inlined/pared down version
+            // of nextDoc():
+            loop {
+                self.accum += self.doc_delta_buffer[self.doc_buffer_upto as usize];
                 self.freq = self.freq_buffer[self.doc_buffer_upto as usize];
+                self.pos_pending_count += self.freq;
                 self.doc_buffer_upto += 1;
-                self.doc_upto = self.ef_base_total + self.doc_buffer_upto;
-                self.accum
-            }
+                self.doc_upto += 1;
 
-            _ => {
-                unimplemented!();
+                if self.accum >= target {
+                    break;
+                }
+                if self.doc_upto == self.doc_freq {
+                    self.doc = NO_MORE_DOCS;
+                    return self.doc;
+                }
             }
+            self.accum
         };
 
         self.position = 0;
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -1849,7 +1772,10 @@ impl<'a> EverythingIterator {
 
         let left = self.doc_freq - self.doc_upto;
         if left >= BLOCK_SIZE {
-            let doc_in = self.doc_in.as_mut().unwrap();
+            let doc_in = match self.doc_in.as_mut() {
+                Some(doc_in) => doc_in,
+                _ => bail!(IllegalState("doc_in is none!".into())),
+            };
             self.for_util.read_block(
                 doc_in.as_mut(),
                 &mut self.encoded,
@@ -1877,7 +1803,10 @@ impl<'a> EverythingIterator {
             self.doc_delta_buffer[0] = self.singleton_doc_id;
             self.freq_buffer[0] = self.total_term_freq as i32;
         } else {
-            let doc_in = self.doc_in.as_mut().unwrap();
+            let doc_in = match self.doc_in.as_mut() {
+                Some(doc_in) => doc_in,
+                _ => bail!(IllegalState("doc_in is none!".into())),
+            };
             read_vint_block(
                 doc_in.as_mut(),
                 &mut self.doc_delta_buffer,
@@ -2064,19 +1993,23 @@ impl<'a> EverythingIterator {
 }
 
 impl PostingIterator for EverythingIterator {
-    fn freq(&self) -> Result<i32> {
-        Ok(self.freq)
+    fn freq(&self) -> i32 {
+        self.freq
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         debug_assert!(self.pos_pending_count > 0);
 
         if self.pos_pending_fp != -1 {
-            self.pos_in.seek(self.pos_pending_fp)?;
+            if let Err(_e) = self.pos_in.seek(self.pos_pending_fp) {
+                return -1;
+            }
             self.pos_pending_fp = -1;
 
             if self.pay_pending_fp != -1 {
-                self.pay_in.seek(self.pay_pending_fp)?;
+                if let Err(_e) = self.pay_in.seek(self.pay_pending_fp) {
+                    return -1;
+                }
                 self.pay_pending_fp = -1;
             }
 
@@ -2085,12 +2018,16 @@ impl PostingIterator for EverythingIterator {
         }
 
         if self.pos_pending_count > self.freq {
-            self.skip_positions()?;
+            if let Err(_e) = self.skip_positions() {
+                return -1;
+            }
             self.pos_pending_count = self.freq;
         }
 
         if self.pos_buffer_upto == BLOCK_SIZE {
-            self.refill_positions()?;
+            if let Err(_e) = self.refill_positions() {
+                return -1;
+            }
             self.pos_buffer_upto = 0;
         }
 
@@ -2115,24 +2052,24 @@ impl PostingIterator for EverythingIterator {
 
         self.pos_buffer_upto += 1;
         self.pos_pending_count -= 1;
-        Ok(self.position)
+        self.position
     }
 
-    fn start_offset(&self) -> Result<i32> {
-        Ok(self.start_offset)
+    fn start_offset(&self) -> i32 {
+        self.start_offset
     }
 
-    fn end_offset(&self) -> Result<i32> {
-        Ok(self.end_offset)
+    fn end_offset(&self) -> i32 {
+        self.end_offset
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         if self.payload_length == 0 || self.payload_byte_upto < self.payload_length {
-            Ok(vec![])
+            Payload::new()
         } else {
             let end = self.payload_byte_upto as usize;
             let start = end - self.payload_length as usize;
-            Ok(self.payload_bytes[start..end].to_vec())
+            self.payload_bytes[start..end].to_vec()
         }
     }
 }
@@ -2142,33 +2079,19 @@ impl DocIterator for EverythingIterator {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         if self.doc_upto == self.doc_freq {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         if self.doc_buffer_upto == BLOCK_SIZE {
-            self.refill_docs()?;
+            if let Err(_e) = self.refill_docs() {
+                self.doc = NO_MORE_DOCS;
+                return self.doc;
+            }
         }
         // set doc id
-        self.doc = match self.encode_type {
-            EncodeType::PF => self.accum + self.doc_delta_buffer[self.doc_buffer_upto as usize],
-
-            EncodeType::EF => {
-                self.ef_decoder.as_mut().unwrap().next_value() as i32 + 1 + self.ef_base_doc
-            }
-
-            EncodeType::BITSET => {
-                self.bits_index = self.doc_bits.next_set_bit(self.bits_index as usize);
-                let doc = self.bits_min_doc + self.bits_index;
-                self.bits_index += 1;
-                doc
-            }
-
-            _ => {
-                unimplemented!();
-            }
-        };
+        self.doc = self.accum + self.doc_delta_buffer[self.doc_buffer_upto as usize];
 
         self.accum = self.doc;
 
@@ -2179,44 +2102,52 @@ impl DocIterator for EverythingIterator {
 
         self.position = 0;
         self.last_start_offset = 0;
-        Ok(self.doc)
+        self.doc
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
-        if unlikely(target == NO_MORE_DOCS) {
+    fn advance(&mut self, target: DocId) -> DocId {
+        if target == NO_MORE_DOCS {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         // TODO: make frq block load lazy/skippable
 
         if target > self.next_skip_doc {
             if self.skipper.is_none() {
                 // Lazy init: first time this enum has ever been used for skipping
-                self.skipper = Some(Lucene50SkipReader::new(
-                    IndexInput::clone(self.doc_in.as_mut().unwrap().as_mut())?,
-                    MAX_SKIP_LEVELS,
-                    true,
-                    self.index_has_offsets,
-                    self.index_has_payloads,
-                ));
+                if let Some(doc_in) = self.doc_in.as_mut() {
+                    self.skipper = Some(Lucene50SkipReader::new(
+                        IndexInput::clone(doc_in.as_mut()).unwrap(),
+                        MAX_SKIP_LEVELS,
+                        true,
+                        self.index_has_offsets,
+                        self.index_has_payloads,
+                    ));
+                } else {
+                    self.doc = NO_MORE_DOCS;
+                    return self.doc;
+                }
             }
 
             if !self.skipped {
                 // This is the first time this enum has skipped
                 // since reset() was called; load the skip data:
                 if let Some(ref mut skipper) = self.skipper {
-                    skipper.init(
+                    if let Err(_e) = skipper.init(
                         self.doc_term_start_fp + self.skip_offset,
                         self.doc_term_start_fp,
                         self.pos_term_start_fp,
                         self.pay_term_start_fp,
                         self.doc_freq,
-                    )?;
+                    ) {
+                        self.doc = NO_MORE_DOCS;
+                        return self.doc;
+                    }
                 }
                 self.skipped = true;
             }
 
-            let new_doc_upto: i32 = self.skipper.as_mut().unwrap().skip_to(target)? + 1;
+            let new_doc_upto: i32 = self.skipper.as_mut().unwrap().skip_to(target).unwrap() + 1;
             if new_doc_upto > self.doc_upto {
                 // Skipper moved
                 self.doc_upto = new_doc_upto;
@@ -2225,7 +2156,16 @@ impl DocIterator for EverythingIterator {
                 self.doc_buffer_upto = BLOCK_SIZE;
                 let skipper = self.skipper.as_ref().unwrap();
                 self.accum = skipper.doc();
-                self.doc_in.as_mut().unwrap().seek(skipper.doc_pointer())?;
+                if let Some(doc_in) = self.doc_in.as_mut() {
+                    if let Err(_e) = doc_in.seek(skipper.doc_pointer()) {
+                        self.doc = NO_MORE_DOCS;
+                        return self.doc;
+                    }
+                } else {
+                    // bail!(IllegalState("doc_in is none!".into()))
+                    self.doc = NO_MORE_DOCS;
+                    return self.doc;
+                }
                 self.pos_pending_fp = skipper.pos_pointer();
                 self.pay_pending_fp = skipper.pay_pointer();
                 self.pos_pending_count = skipper.pos_buffer_upto();
@@ -2236,99 +2176,39 @@ impl DocIterator for EverythingIterator {
         }
         if self.doc_upto == self.doc_freq {
             self.doc = NO_MORE_DOCS;
-            return Ok(self.doc);
+            return self.doc;
         }
         if self.doc_buffer_upto == BLOCK_SIZE {
-            self.refill_docs()?;
+            if let Err(_e) = self.refill_docs() {
+                self.doc = NO_MORE_DOCS;
+                return self.doc;
+            }
         }
 
-        self.doc = match self.encode_type {
-            EncodeType::PF => {
-                // Now scan... this is an inlined/pared down version
-                // of nextDoc():
-                loop {
-                    self.accum += self.doc_delta_buffer[self.doc_buffer_upto as usize];
-                    self.freq = self.freq_buffer[self.doc_buffer_upto as usize];
-                    self.pos_pending_count += self.freq;
-                    self.doc_buffer_upto += 1;
-                    self.doc_upto += 1;
-
-                    if self.accum >= target {
-                        break;
-                    }
-                    if self.doc_upto == self.doc_freq {
-                        self.doc = NO_MORE_DOCS;
-                        return Ok(self.doc);
-                    }
-                }
-                self.accum
-            }
-
-            EncodeType::EF => {
-                let decoder = self.ef_decoder.as_mut().unwrap();
-                let doc = decoder.advance_to_value((target - 1 - self.ef_base_doc) as i64);
-                if doc == NO_MORE_VALUES {
-                    self.doc = NO_MORE_DOCS;
-                    return Ok(self.doc);
-                }
-
-                let current_index = decoder.current_index()? as i32;
-                for i in self.doc_buffer_upto..=current_index {
-                    self.pos_pending_count += self.freq_buffer[i as usize];
-                }
-                self.freq = self.freq_buffer[current_index as usize];
-                self.doc_buffer_upto = current_index + 1;
-                self.doc_upto = self.ef_base_total + self.doc_buffer_upto;
-                self.accum = doc as i32 + 1 + self.ef_base_doc;
-                self.accum
-            }
-
-            EncodeType::BITSET => {
-                if target < self.bits_min_doc {
-                    self.accum = self.bits_min_doc;
-                    self.bits_index = 1;
-                    self.doc_buffer_upto = 0;
-                } else {
-                    let mut index = target - self.bits_min_doc;
-                    if index >= self.doc_bits.num_bits as i32 {
-                        self.doc = NO_MORE_DOCS;
-                        return Ok(NO_MORE_DOCS);
-                    }
-                    let find = self.doc_bits.get(index as usize)?;
-                    // self.bits_index = index + 1;
-                    self.accum = if find {
-                        target
-                    } else {
-                        index = self.doc_bits.next_set_bit(index as usize);
-                        if index == NO_MORE_DOCS {
-                            self.doc = NO_MORE_DOCS;
-                            return Ok(NO_MORE_DOCS);
-                        }
-                        self.bits_min_doc + index
-                    };
-                    self.doc_buffer_upto = self.doc_bits.count_ones_before_index2(
-                        self.doc_buffer_upto,
-                        self.bits_index as usize,
-                        index as usize,
-                    ) as i32;
-                    // self.doc_buffer_upto =
-                    // self.doc_bits.count_ones_before_index(index as usize) as i32;
-                    self.bits_index = index + 1;
-                }
+        self.doc = {
+            // Now scan... this is an inlined/pared down version
+            // of nextDoc():
+            loop {
+                self.accum += self.doc_delta_buffer[self.doc_buffer_upto as usize];
                 self.freq = self.freq_buffer[self.doc_buffer_upto as usize];
+                self.pos_pending_count += self.freq;
                 self.doc_buffer_upto += 1;
-                self.doc_upto = self.ef_base_total + self.doc_buffer_upto;
-                self.accum
-            }
+                self.doc_upto += 1;
 
-            _ => {
-                unimplemented!();
+                if self.accum >= target {
+                    break;
+                }
+                if self.doc_upto == self.doc_freq {
+                    self.doc = NO_MORE_DOCS;
+                    return self.doc;
+                }
             }
+            self.accum
         };
 
         self.position = 0;
         self.last_start_offset = 0;
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -2348,7 +2228,7 @@ enum Lucene50PostingIterEnum {
 }
 
 impl PostingIterator for Lucene50PostingIterator {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         match &self.0 {
             Lucene50PostingIterEnum::Doc(i) => i.freq(),
             Lucene50PostingIterEnum::SDoc(i) => i.freq(),
@@ -2357,7 +2237,7 @@ impl PostingIterator for Lucene50PostingIterator {
         }
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         match &mut self.0 {
             Lucene50PostingIterEnum::Doc(i) => i.next_position(),
             Lucene50PostingIterEnum::SDoc(i) => i.next_position(),
@@ -2366,7 +2246,7 @@ impl PostingIterator for Lucene50PostingIterator {
         }
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         match &self.0 {
             Lucene50PostingIterEnum::Doc(i) => i.start_offset(),
             Lucene50PostingIterEnum::SDoc(i) => i.start_offset(),
@@ -2375,7 +2255,7 @@ impl PostingIterator for Lucene50PostingIterator {
         }
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn end_offset(&self) -> i32 {
         match &self.0 {
             Lucene50PostingIterEnum::Doc(i) => i.end_offset(),
             Lucene50PostingIterEnum::SDoc(i) => i.end_offset(),
@@ -2384,7 +2264,7 @@ impl PostingIterator for Lucene50PostingIterator {
         }
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         match &self.0 {
             Lucene50PostingIterEnum::Doc(i) => i.payload(),
             Lucene50PostingIterEnum::SDoc(i) => i.payload(),
@@ -2404,7 +2284,7 @@ impl DocIterator for Lucene50PostingIterator {
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         match &mut self.0 {
             Lucene50PostingIterEnum::Doc(i) => i.next(),
             Lucene50PostingIterEnum::SDoc(i) => i.next(),
@@ -2413,7 +2293,7 @@ impl DocIterator for Lucene50PostingIterator {
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: i32) -> DocId {
         match &mut self.0 {
             Lucene50PostingIterEnum::Doc(i) => i.advance(target),
             Lucene50PostingIterEnum::SDoc(i) => i.advance(target),
@@ -2422,7 +2302,7 @@ impl DocIterator for Lucene50PostingIterator {
         }
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: i32) -> DocId {
         match &mut self.0 {
             Lucene50PostingIterEnum::Doc(i) => i.slow_advance(target),
             Lucene50PostingIterEnum::SDoc(i) => i.slow_advance(target),
@@ -2437,42 +2317,6 @@ impl DocIterator for Lucene50PostingIterator {
             Lucene50PostingIterEnum::SDoc(i) => i.cost(),
             Lucene50PostingIterEnum::Posting(i) => i.cost(),
             Lucene50PostingIterEnum::Everything(i) => i.cost(),
-        }
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        match &mut self.0 {
-            Lucene50PostingIterEnum::Doc(i) => i.matches(),
-            Lucene50PostingIterEnum::SDoc(i) => i.matches(),
-            Lucene50PostingIterEnum::Posting(i) => i.matches(),
-            Lucene50PostingIterEnum::Everything(i) => i.matches(),
-        }
-    }
-
-    fn match_cost(&self) -> f32 {
-        match &self.0 {
-            Lucene50PostingIterEnum::Doc(i) => i.match_cost(),
-            Lucene50PostingIterEnum::SDoc(i) => i.match_cost(),
-            Lucene50PostingIterEnum::Posting(i) => i.match_cost(),
-            Lucene50PostingIterEnum::Everything(i) => i.match_cost(),
-        }
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        match &mut self.0 {
-            Lucene50PostingIterEnum::Doc(i) => i.approximate_next(),
-            Lucene50PostingIterEnum::SDoc(i) => i.approximate_next(),
-            Lucene50PostingIterEnum::Posting(i) => i.approximate_next(),
-            Lucene50PostingIterEnum::Everything(i) => i.approximate_next(),
-        }
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        match &mut self.0 {
-            Lucene50PostingIterEnum::Doc(i) => i.approximate_advance(target),
-            Lucene50PostingIterEnum::SDoc(i) => i.approximate_advance(target),
-            Lucene50PostingIterEnum::Posting(i) => i.approximate_advance(target),
-            Lucene50PostingIterEnum::Everything(i) => i.approximate_advance(target),
         }
     }
 }

@@ -38,7 +38,7 @@ use core::codec::{PackedLongDocMap, SorterDocMap};
 use core::util::external::Volatile;
 use core::util::Bits;
 use core::util::FixedBitSet;
-use error::ErrorKind::IllegalArgument;
+use error::ErrorKind::{IllegalArgument, IllegalState};
 use error::Result;
 use std::mem::MaybeUninit;
 use std::ptr;
@@ -122,7 +122,10 @@ where
         pending_num_docs: Arc<AtomicI64>,
     ) -> Result<Self> {
         let directory = Arc::new(TrackingDirectoryWrapper::new(dir));
-        let writer = index_writer.upgrade().unwrap();
+        let writer = match index_writer.upgrade() {
+            Some(writer) => writer,
+            _ => bail!(IllegalState("writer is none".into())),
+        };
         let segment_info = SegmentInfo::new(
             VERSION_LATEST,
             &segment_name,
@@ -167,7 +170,7 @@ where
         let consumer = DocConsumer::new(self, field_infos);
         self.consumer.write(consumer);
         unsafe {
-            self.consumer.get_mut().init();
+            (&mut *self.consumer.as_mut_ptr()).init();
         }
 
         self.inited = true;
@@ -212,9 +215,7 @@ where
         // it's very hard to fix (we can't easily distinguish aborting
         // vs non-aborting exceptions):
         let res = unsafe {
-            self.consumer
-                .get_mut()
-                .process_document(&mut self.doc_state, &mut doc)
+            (&mut *self.consumer.as_mut_ptr()).process_document(&mut self.doc_state, &mut doc)
         };
         self.doc_state.clear();
         if res.is_err() {
@@ -272,9 +273,7 @@ where
             *doc_count += 1;
 
             let res = unsafe {
-                self.consumer
-                    .get_mut()
-                    .process_document(&mut self.doc_state, &mut doc)
+                (&mut *self.consumer.as_mut_ptr()).process_document(&mut self.doc_state, &mut doc)
             };
             if res.is_err() {
                 // Incr here because finishDocument will not
@@ -388,7 +387,7 @@ where
         let mut flush_state = SegmentWriteState::new(
             Arc::clone(&self.directory),
             self.segment_info.clone(),
-            unsafe { self.consumer.get_ref().field_infos.finish()? },
+            unsafe { (&*self.consumer.as_ptr()).field_infos.finish()? },
             Some(&self.pending_updates),
             ctx,
             "".into(),
@@ -438,11 +437,11 @@ where
 
         // re-init
         unsafe {
-            self.consumer.get_mut().reset_doc_writer(doc_writer);
-            self.consumer.get_mut().init();
+            (&mut *self.consumer.as_mut_ptr()).reset_doc_writer(doc_writer);
+            (&mut *self.consumer.as_mut_ptr()).init();
         }
 
-        let sort_map = unsafe { self.consumer.get_mut().flush(&mut flush_state)? };
+        let sort_map = unsafe { (&mut *self.consumer.as_mut_ptr()).flush(&mut flush_state)? };
         self.pending_updates.deleted_terms.clear();
         self.segment_info
             .set_files(&self.directory.create_files())?;
@@ -596,7 +595,7 @@ where
         debug!("DWPT: now abort");
 
         unsafe {
-            if let Err(e) = self.consumer.get_mut().abort() {
+            if let Err(e) = (&mut *self.consumer.as_mut_ptr()).abort() {
                 error!("DefaultIndexChain abort failed by error: '{:?}'", e);
             }
         }
@@ -663,6 +662,7 @@ pub struct DocumentsWriterPerThreadPool<
 > {
     inner: RwLock<DWPTPoolInner<D, C, MS, MP>>,
     aborted: Volatile<bool>,
+    dwpt_thread_num: usize,
 }
 
 struct DWPTPoolInner<
@@ -683,7 +683,7 @@ where
     MS: MergeScheduler,
     MP: MergePolicy,
 {
-    pub fn new() -> Self {
+    pub fn new(dwpt_thread_num: Option<usize>) -> Self {
         let inner = DWPTPoolInner {
             thread_states: vec![],
             free_list: Vec::with_capacity(64),
@@ -691,6 +691,7 @@ where
         DocumentsWriterPerThreadPool {
             inner: RwLock::new(inner),
             aborted: Volatile::new(false),
+            dwpt_thread_num: dwpt_thread_num.unwrap_or(num_cpus::get()),
         }
     }
 
@@ -741,10 +742,14 @@ where
     }
 
     pub fn get_and_lock(&self) -> Result<Arc<ThreadState<D, C, MS, MP>>> {
-        {
+        loop {
             let mut guard = self.inner.write().unwrap();
             if let Some(idx) = guard.free_list.pop() {
                 return Ok(Arc::clone(&guard.thread_states[idx]));
+            }
+
+            if guard.thread_states.len() < self.dwpt_thread_num {
+                break;
             }
         }
         let guard = self.inner.write().unwrap();
@@ -814,7 +819,6 @@ where
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
     pub fn thread_state_mut(
         &self,
         _lock: &MutexGuard<ThreadStateLock>,

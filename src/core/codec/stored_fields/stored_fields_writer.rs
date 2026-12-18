@@ -614,20 +614,25 @@ impl<O: IndexOutput + 'static> StoredFieldsWriter for CompressingStoredFieldsWri
         } else if let Some(string) = field.string_value() {
             self.buffered_docs.write_string(string)?;
         } else {
-            match field.numeric_value().unwrap() {
-                Numeric::Byte(v) => self.buffered_docs.write_zint(v as i32)?,
-                Numeric::Short(v) => self.buffered_docs.write_zint(v as i32)?,
-                Numeric::Int(v) => self.buffered_docs.write_zint(v as i32)?,
-                Numeric::Long(v) => {
-                    CompressingStoredFieldsWriter::<O>::write_tlong(&mut self.buffered_docs, v)?
-                }
-                Numeric::Float(v) => {
-                    CompressingStoredFieldsWriter::<O>::write_zfloat(&mut self.buffered_docs, v)?
-                }
-                Numeric::Double(v) => {
-                    CompressingStoredFieldsWriter::<O>::write_zdouble(&mut self.buffered_docs, v)?
-                }
-                Numeric::Null => unreachable!(),
+            match field.numeric_value() {
+                Some(numeric) => match numeric {
+                    Numeric::Byte(v) => self.buffered_docs.write_zint(v as i32)?,
+                    Numeric::Short(v) => self.buffered_docs.write_zint(v as i32)?,
+                    Numeric::Int(v) => self.buffered_docs.write_zint(v as i32)?,
+                    Numeric::Long(v) => {
+                        CompressingStoredFieldsWriter::<O>::write_tlong(&mut self.buffered_docs, v)?
+                    }
+                    Numeric::Float(v) => CompressingStoredFieldsWriter::<O>::write_zfloat(
+                        &mut self.buffered_docs,
+                        v,
+                    )?,
+                    Numeric::Double(v) => CompressingStoredFieldsWriter::<O>::write_zdouble(
+                        &mut self.buffered_docs,
+                        v,
+                    )?,
+                    Numeric::Null => unreachable!(),
+                },
+                _ => info!("field.numeric_value is none!"),
             }
         }
 
@@ -906,12 +911,12 @@ impl CompressingStoredFieldMergeSub {
 }
 
 impl DocIdMergerSub for CompressingStoredFieldMergeSub {
-    fn next_doc(&mut self) -> Result<DocId> {
+    fn next_doc(&mut self) -> DocId {
         self.doc_id += 1;
         if self.doc_id == self.max_doc {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.doc_id)
+            self.doc_id
         }
     }
 

@@ -74,7 +74,7 @@ impl PhraseQuery {
             ctxs.as_ref().map(Vec::len).unwrap_or_else(|| terms.len()),
             "Must have as many terms as positions"
         );
-        assert!(slop >= 0, format!("Slop must be >= 0, got {}", slop));
+        assert!(slop >= 0, "Slop must be >= 0, got {}", slop);
         if terms.len() < 2 {
             bail!(ErrorKind::IllegalArgument(
                 "phrase query terms should not be less than 2!".into()
@@ -88,16 +88,14 @@ impl PhraseQuery {
             );
         }
         for pos in &positions {
-            debug_assert!(*pos >= 0, format!("Positions must be >= 0, got {}", pos));
+            debug_assert!(*pos >= 0, "Positions must be >= 0, got {}", pos);
         }
         for i in 1..positions.len() {
             debug_assert!(
                 positions[i - 1] <= positions[i],
-                format!(
-                    "Positions should not go backwards, got {} before {}",
-                    positions[i - 1],
-                    positions[i]
-                )
+                "Positions should not go backwards, got {} before {}",
+                positions[i - 1],
+                positions[i]
             );
         }
         // normalize positions
@@ -177,7 +175,7 @@ impl<C: Codec> Query<C> for PhraseQuery {
         let similarity = searcher.similarity(&self.field, needs_scores);
 
         let sim_weight =
-            similarity.compute_weight(&collection_stats, &term_stats, self.ctx.as_ref(), 1.0f32);
+            similarity.compute_weight(&collection_stats, &term_stats, self.ctx.as_ref(), 1.0f64);
 
         Ok(Box::new(PhraseWeight::new(
             self.field.clone(),
@@ -199,7 +197,7 @@ impl<C: Codec> Query<C> for PhraseQuery {
             .unwrap_or_else(|| vec![None; self.terms.len()]);
 
         for (term, ctx) in self.terms.iter().zip(ctxs.into_iter()) {
-            term_query_list.push(TermQuery::new(term.clone(), 1.0f32, ctx));
+            term_query_list.push(TermQuery::new(term.clone(), 1.0f64, ctx));
         }
 
         term_query_list
@@ -254,20 +252,6 @@ impl<C: Codec> PhraseWeight<C> {
             needs_scores,
         }
     }
-
-    fn term_positions_cost(&self, term_iter: &mut impl TermIterator) -> Result<f32> {
-        let doc_freq = term_iter.doc_freq()?;
-        debug_assert!(doc_freq > 0);
-        let total_term_freq = term_iter.total_term_freq()?; // -1 when not available
-        let exp_occurrences_in_matching_doc = if total_term_freq < i64::from(doc_freq) {
-            1.0f32
-        } else {
-            total_term_freq as f32 / doc_freq as f32
-        };
-
-        Ok(TERM_POSNS_SEEK_OPS_PER_DOC as f32
-            + exp_occurrences_in_matching_doc * TERM_OPS_PER_POS as f32)
-    }
 }
 
 impl<C: Codec> Weight<C> for PhraseWeight<C> {
@@ -278,28 +262,23 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
         let mut term_iter = if let Some(field_terms) = reader.reader.terms(&self.field)? {
             debug_assert!(
                 field_terms.has_positions()?,
-                format!(
-                    "field {} was indexed without position data; cannot run PhraseQuery \
-                     (phrase={:?})",
-                    self.field, self.terms
-                )
+                "field {} was indexed without position data; cannot run PhraseQuery (phrase={:?})",
+                self.field,
+                self.terms
             );
             field_terms.iterator()?
         } else {
             return Ok(None);
         };
 
-        let mut total_match_cost = 0f32;
         for i in 0..self.terms.len() {
             if !term_iter.seek_exact(self.terms[i].bytes.as_ref())? {
                 return Err(format!(
                     "term={} does not exist",
-                    String::from_utf8(self.terms[i].bytes.clone()).unwrap()
+                    String::from_utf8(self.terms[i].bytes.clone())?
                 )
                 .into());
             }
-
-            total_match_cost += self.term_positions_cost(&mut term_iter)?;
 
             postings_freqs.push(PostingsAndFreq::new(
                 term_iter.postings_with_flags(PostingIteratorFlags::POSITIONS)?,
@@ -318,7 +297,6 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
                 postings_freqs,
                 sim_scorer,
                 self.needs_scores,
-                total_match_cost,
             ))
         } else {
             Box::new(SloppyPhraseScorer::new(
@@ -326,7 +304,6 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
                 self.slop,
                 sim_scorer,
                 self.needs_scores,
-                total_match_cost,
             ))
         };
         Ok(Some(scorer))
@@ -336,11 +313,11 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
         PHRASE
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.sim_weight.normalize(norm, boost)
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.sim_weight.get_value_for_normalization()
     }
 
@@ -356,11 +333,9 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
         let mut term_iter = if let Some(field_terms) = reader.reader.terms(&self.field)? {
             debug_assert!(
                 field_terms.has_positions()?,
-                format!(
-                    "field {} was indexed without position data; cannot run PhraseQuery \
-                     (phrase={:?})",
-                    self.field, self.terms
-                )
+                "field {} was indexed without position data; cannot run PhraseQuery (phrase={:?})",
+                self.field,
+                self.terms
             );
             Some(field_terms.iterator()?)
         } else {
@@ -368,11 +343,9 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
             None
         };
 
-        let mut total_match_cost = 0f32;
         for i in 0..self.terms.len() {
             if let Some(ref mut term_iter) = term_iter {
                 term_iter.seek_exact(self.terms[i].bytes.as_ref())?;
-                total_match_cost += self.term_positions_cost(term_iter)?;
 
                 postings_freqs.push(PostingsAndFreq::new(
                     term_iter.postings_with_flags(PostingIteratorFlags::POSITIONS)?,
@@ -386,15 +359,11 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
             let sim_scorer = self.sim_weight.sim_scorer(reader.reader)?;
             if self.slop == 0 {
                 postings_freqs.sort();
-                let mut scorer = ExactPhraseScorer::new(
-                    postings_freqs,
-                    sim_scorer,
-                    self.needs_scores,
-                    total_match_cost,
-                );
+                let mut scorer =
+                    ExactPhraseScorer::new(postings_freqs, sim_scorer, self.needs_scores);
 
-                if scorer.advance(doc)? == doc {
-                    let freq = scorer.freq() as f32;
+                if scorer.advance(doc) == doc {
+                    let freq = scorer.freq() as f64;
                     let freq_expl =
                         Explanation::new(true, freq, format!("phraseFreq={}", freq), vec![]);
                     let score_expl = self.sim_weight.explain(reader.reader, doc, freq_expl)?;
@@ -412,10 +381,9 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
                     self.slop,
                     sim_scorer,
                     self.needs_scores,
-                    total_match_cost,
                 );
 
-                if scorer.advance(doc)? == doc {
+                if scorer.advance(doc) == doc {
                     let freq = scorer.sloppy_freq();
                     let freq_expl =
                         Explanation::new(true, freq, format!("phraseFreq={}", freq), vec![]);
@@ -433,7 +401,7 @@ impl<C: Codec> Weight<C> for PhraseWeight<C> {
 
         Ok(Explanation::new(
             false,
-            0.0f32,
+            0.0f64,
             "no matching term".to_string(),
             vec![],
         ))
@@ -459,11 +427,11 @@ mod tests {
     use core::index::writer::{IndexWriter, IndexWriterConfig};
     use core::search::collector::TopDocsCollector;
     use core::search::{DefaultIndexSearcher, IndexSearcher};
-    use core::store::directory::FSDirectory;
+    use core::store::directory::{close_dir, open_dir};
 
-    use std::fs;
+    use core::index::reader::IndexReader;
+    use core::search::query::BooleanQuery;
     use std::io;
-    use std::path::Path;
     use std::sync::Arc;
 
     fn indexed_text_field_type() -> FieldType {
@@ -509,18 +477,820 @@ mod tests {
     }
 
     #[test]
-    fn phrase_query() {
+    fn test_non_existing_phrase() {
         // create index directory
-        let path = "/tmp/test_rucene";
-        let dir_path = Path::new(path);
-        if dir_path.exists() {
-            fs::remove_dir_all(&dir_path).unwrap();
-            fs::create_dir(&dir_path).unwrap();
-        }
-
+        let dir_name = "/tmp/non_existing_phrase";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
         // create index writer
         let config = Arc::new(IndexWriterConfig::default());
-        let directory = Arc::new(FSDirectory::with_path(&dir_path).unwrap());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "phrase exist notexist exist found";
+            doc.push(Box::new(new_index_text_field(
+                "nonexist".into(),
+                text.into(),
+            )));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "phrase exist notexist exist found";
+            doc.push(Box::new(new_index_text_field(
+                "nonexist".into(),
+                text.into(),
+            )));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("nonexist".into(), "phrase".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "notexist".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "found".as_bytes().to_vec()),
+                ],
+                vec![0, 1, 2],
+                2,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("nonexist".into(), "phrase".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "exist".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "exist".as_bytes().to_vec()),
+                ],
+                vec![0, 1, 2],
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("nonexist".into(), "phrase".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "notexist".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "phrase".as_bytes().to_vec()),
+                ],
+                vec![0, 1, 2],
+                1000,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("nonexist".into(), "phrase".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "exist".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "exist".as_bytes().to_vec()),
+                    Term::new("nonexist".into(), "exist".as_bytes().to_vec()),
+                ],
+                vec![0, 1, 2, 3],
+                1000,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_slop_scoring() {
+        // create index directory
+        let dir_name = "/tmp/slop_scoring";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "foo firstname lastname foo";
+            doc.push(Box::new(new_index_text_field("field".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "foo firstname zzz lastname foo";
+            doc.push(Box::new(new_index_text_field("field".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "foo firstname zzz yyy lastname foo";
+            doc.push(Box::new(new_index_text_field("field".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("field".into(), "firstname".as_bytes().to_vec()),
+                    Term::new("field".into(), "lastname".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                3,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+            let topk = top_docs.score_docs();
+            let score0 = &topk[0].score();
+            let score1 = &topk[1].score();
+            let score2 = &topk[2].score();
+            let doc0 = &topk[0].doc_id();
+            let doc1 = &topk[1].doc_id();
+            let doc2 = &topk[2].doc_id();
+            // println!("score: {} \n {} \n {} \n, doc: {} \n {} \n {}", score0, score1, score2,
+            // doc0, doc1, doc2);
+            assert_eq!(*doc0, 0);
+            assert_eq!(*doc1, 1);
+            assert_eq!(*doc2, 2);
+            assert!(score0 > score1);
+            assert!(score0 > score2);
+            assert!(score1 > score2);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_phrase_query_in_conjunction_scorer() {
+        // create index directory
+        let dir_name = "/tmp/phrase_query_in_conjunction_scorer";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "marketing info";
+            doc.push(Box::new(new_index_text_field("source".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "marketing info";
+            doc.push(Box::new(new_index_text_field("source".into(), text.into())));
+            let text = "foobar";
+            doc.push(Box::new(new_index_text_field(
+                "contents".into(),
+                text.into(),
+            )));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "map entry woo";
+            doc.push(Box::new(new_index_text_field("fields".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "woo map entry";
+            doc.push(Box::new(new_index_text_field("fields".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "map foobarword entry woo";
+            doc.push(Box::new(new_index_text_field("fields".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let phrase_query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("source".into(), "marketing".as_bytes().to_vec()),
+                    Term::new("source".into(), "info".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                0,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&phrase_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+
+            let term_query: TermQuery = TermQuery::new(
+                Term::new("contents".into(), "foobar".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query = BooleanQuery::build(
+                vec![Box::new(phrase_query), Box::new(term_query)],
+                vec![],
+                vec![],
+                vec![],
+                0,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            let term_query: TermQuery = TermQuery::new(
+                Term::new("fields".into(), "woo".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&term_query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+
+            let phrase_query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("fields".into(), "map".as_bytes().to_vec()),
+                    Term::new("fields".into(), "entry".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                0,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&phrase_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+
+            let boolean_query = BooleanQuery::build(
+                vec![Box::new(phrase_query), Box::new(term_query)],
+                vec![],
+                vec![],
+                vec![],
+                0,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+
+            let term_query: TermQuery = TermQuery::new(
+                Term::new("fields".into(), "woo".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let phrase_query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("fields".into(), "map".as_bytes().to_vec()),
+                    Term::new("fields".into(), "entry".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                0,
+                None,
+                None,
+            )
+            .unwrap();
+
+            let boolean_query = BooleanQuery::build(
+                vec![Box::new(term_query), Box::new(phrase_query)],
+                vec![],
+                vec![],
+                vec![],
+                0,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_multiple_terms() {
+        // create index directory
+        let dir_name = "/tmp/multiple_terms";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "one two three four five";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            // two total moves
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                    Term::new("title".into(), "three".as_bytes().to_vec()),
+                    Term::new("title".into(), "five".as_bytes().to_vec()),
+                ],
+                vec![0, 1, 2],
+                2,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            // it takes six moves to match this phrase
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "five".as_bytes().to_vec()),
+                    Term::new("title".into(), "three".as_bytes().to_vec()),
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                ],
+                vec![0, 1, 2],
+                5,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            // it takes six moves to match this phrase
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "five".as_bytes().to_vec()),
+                    Term::new("title".into(), "three".as_bytes().to_vec()),
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                ],
+                vec![0, 1, 2],
+                6,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_order_doesnt_matter() {
+        // create index directory
+        let dir_name = "/tmp/order_doesnt_matter";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "one two three four five";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            // must be at least two for reverse order match
+            // just sloppy enough
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "two".as_bytes().to_vec()),
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                2,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            // not sloppy enough
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "three".as_bytes().to_vec()),
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                2,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_slop1() {
+        // create index directory
+        let dir_name = "/tmp/slop1";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "one two three four five";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            // Ensures slop of 1 works with terms in order.
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                    Term::new("title".into(), "two".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            // Ensures slop of 1 does not work for phrases out of order;
+            // must be at least 2.
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "two".as_bytes().to_vec()),
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_exact() {
+        // create index directory
+        let dir_name = "/tmp/exact";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "one two three four five";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            // exact match
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "four".as_bytes().to_vec()),
+                    Term::new("title".into(), "five".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                0,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            // reverse not exact
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "two".as_bytes().to_vec()),
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                0,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_barely_close_enough() {
+        // create index directory
+        let dir_name = "/tmp/barely_clost_enough";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "one two three four five";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                    Term::new("title".into(), "five".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                3,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_not_close_enough() {
+        // create index directory
+        let dir_name = "/tmp/not_clost_enough";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "one two three four five";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "one".as_bytes().to_vec()),
+                    Term::new("title".into(), "five".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                2,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_rpt_group() {
+        // create index directory
+        let dir_name = "/tmp/rpt_group";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "b a c b a d a b e";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "a".as_bytes().to_vec()),
+                    Term::new("title".into(), "c".as_bytes().to_vec()),
+                    Term::new("title".into(), "d".as_bytes().to_vec()),
+                    Term::new("title".into(), "b".as_bytes().to_vec()),
+                    Term::new("title".into(), "b".as_bytes().to_vec()),
+                    Term::new("title".into(), "e".as_bytes().to_vec()),
+                    Term::new("title".into(), "a".as_bytes().to_vec()),
+                ],
+                vec![0, 1, 2, 3, 4, 5, 6],
+                3,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn phrase_query() {
+        // create index directory
+        let dir_name = "/tmp/phrase_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
         let writer = IndexWriter::new(directory, config).unwrap();
 
         {
@@ -554,7 +1324,7 @@ mod tests {
 
         // new index search
         let reader = writer.get_reader(true, false).unwrap();
-        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader), None);
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
 
         {
             // search slop 0
@@ -631,5 +1401,133 @@ mod tests {
             let top_docs = collector.top_docs();
             assert_eq!(top_docs.total_hits(), 3);
         }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_phrase_weight() {
+        // create index directory
+        let dir_name = "/tmp/phrase_weights";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "a b c b a f g";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let query: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "f".as_bytes().to_vec()),
+                    Term::new("title".into(), "g".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                2,
+                None,
+                None,
+            )
+            .unwrap();
+            println!("phrase_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let phrase_weight = query.create_weight(&index_searcher, true).unwrap();
+            println!("phrase_weight = {}", phrase_weight);
+            for reader in reader.leaves() {
+                let explanation = phrase_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = phrase_weight.query_type();
+            assert_eq!(query_type, "phrase");
+            let needs_scores = phrase_weight.needs_scores();
+            assert_eq!(needs_scores, true);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_phrase_query_with_a_special_case() {
+        // create index directory
+        let dir_name = "/tmp/test_phrase_query_with_a_special_case";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "a b c b a f g";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let query1: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "f".as_bytes().to_vec()),
+                    Term::new("title".into(), "g".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                2,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query1, &mut collector).unwrap();
+            let top_docs1 = collector.top_docs();
+            let top1 = top_docs1.score_docs();
+            let score1 = &top1[0].score();
+
+            let query2: PhraseQuery = PhraseQuery::new(
+                vec![
+                    Term::new("title".into(), "c".as_bytes().to_vec()),
+                    Term::new("title".into(), "b".as_bytes().to_vec()),
+                ],
+                vec![0, 1],
+                2,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query2, &mut collector).unwrap();
+            let top_docs2 = collector.top_docs();
+
+            let top2 = top_docs2.score_docs();
+            let score2 = &top2[0].score();
+            println!("s1 = {} s2 = {}", score1, score2);
+            assert_eq!(score1, score2);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

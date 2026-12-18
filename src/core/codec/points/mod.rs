@@ -39,7 +39,6 @@ use core::store::directory::Directory;
 use error::ErrorKind::{IllegalArgument, IllegalState, UnsupportedOperation};
 use error::Result;
 use std::any::Any;
-use std::borrow::Cow;
 use std::sync::Arc;
 
 /// trait for visit point values.
@@ -271,7 +270,7 @@ impl<C: Codec> MergePointsReader<C> {
 
 impl<C: Codec> PointsReader for MergePointsReader<C> {
     fn check_integrity(&self) -> Result<()> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -309,19 +308,19 @@ impl<C: Codec> PointValues for MergePointsReader<C> {
     }
 
     fn min_packed_value(&self, _field_name: &str) -> Result<Vec<u8>> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn max_packed_value(&self, _field_name: &str) -> Result<Vec<u8>> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn num_dimensions(&self, _field_name: &str) -> Result<usize> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn bytes_per_dimension(&self, _field_name: &str) -> Result<usize> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn size(&self, _field_name: &str) -> Result<i64> {

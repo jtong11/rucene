@@ -144,18 +144,21 @@ pub struct ConcurrentMergeScheduler {
 
 impl Default for ConcurrentMergeScheduler {
     fn default() -> Self {
-        let max_thread_count = 3.min(num_cpus::get() / 2);
-        Self::new(max_thread_count)
+        Self {
+            inner: Arc::new(ConcurrentMergeSchedulerInner::new(
+                MAX_MERGING_COUNT.min(num_cpus::get() / 2),
+            )),
+        }
     }
 }
 
 impl ConcurrentMergeScheduler {
-    pub fn new(max_thread_count: usize) -> Self {
-        if max_thread_count == 0 {
-            panic!("max thread count must not be 0");
-        }
-        Self {
-            inner: Arc::new(ConcurrentMergeSchedulerInner::new(max_thread_count)),
+    pub fn new(merge_thread_num: Option<usize>) -> Self {
+        match merge_thread_num {
+            Some(n) => Self {
+                inner: Arc::new(ConcurrentMergeSchedulerInner::new(n)),
+            },
+            _ => ConcurrentMergeScheduler::default(),
         }
     }
 }
@@ -165,7 +168,9 @@ struct ConcurrentMergeSchedulerInner {
     cond: Condvar,
     merge_tasks: Vec<MergeTaskInfo>,
     max_merge_count: usize,
-    max_thread_count: usize,
+    // limit
+    merge_thread_num: usize,
+    // curr count
     merge_thread_count: usize,
     target_mb_per_sec: f64,
     do_auto_io_throttle: bool,
@@ -186,16 +191,16 @@ const START_MB_PER_SEC: f64 = 20.0;
 // their own thread (up until maxMergeCount).
 const MIN_BIG_MERGE_MB: f64 = 50.0;
 
-pub const MAX_MERGING_COUNT: usize = 5;
+pub const MAX_MERGING_COUNT: usize = 3;
 
 impl ConcurrentMergeSchedulerInner {
-    fn new(max_thread_count: usize) -> Self {
+    fn new(merge_thread_num: usize) -> Self {
         ConcurrentMergeSchedulerInner {
             lock: Mutex::new(()),
             cond: Condvar::new(),
             merge_tasks: vec![],
-            max_merge_count: max_thread_count.max(MAX_MERGING_COUNT),
-            max_thread_count,
+            max_merge_count: merge_thread_num.max(MAX_MERGING_COUNT),
+            merge_thread_num: merge_thread_num.max(MAX_MERGING_COUNT),
             merge_thread_count: 0,
             target_mb_per_sec: START_MB_PER_SEC,
             do_auto_io_throttle: true,
@@ -203,11 +208,10 @@ impl ConcurrentMergeSchedulerInner {
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    unsafe fn scheduler_mut(&self, _guard: &MutexGuard<()>) -> &mut ConcurrentMergeSchedulerInner {
+    fn scheduler_mut(&self, _guard: &MutexGuard<()>) -> &mut ConcurrentMergeSchedulerInner {
         let scheduler =
             self as *const ConcurrentMergeSchedulerInner as *mut ConcurrentMergeSchedulerInner;
-        &mut *scheduler
+        unsafe { &mut *scheduler }
     }
 
     fn maybe_stall<'a, D, C, MP>(
@@ -270,7 +274,7 @@ impl ConcurrentMergeSchedulerInner {
 
         for (idx, task) in active_tasks.iter().enumerate() {
             // pause the thread if max_thread_count is smaller than the number of merge threads.
-            let do_pause = idx + self.max_thread_count < big_merge_count;
+            let do_pause = idx + self.merge_thread_num < big_merge_count;
 
             let new_mb_per_sec = if do_pause {
                 0.0
@@ -323,7 +327,7 @@ impl ConcurrentMergeSchedulerInner {
 
         let mut cur_back_log = false;
         if !new_back_log {
-            if self.merge_tasks.len() > self.max_thread_count {
+            if self.merge_tasks.len() > self.merge_thread_num {
                 // If there are already more than the maximum merge threads allowed, count that as
                 // backlog:
                 cur_back_log = true;
@@ -394,7 +398,7 @@ impl MergeScheduler for ConcurrentMergeScheduler {
         MP: MergePolicy,
     {
         let mut guard = self.inner.lock.lock().unwrap();
-        let scheduler = unsafe { self.inner.scheduler_mut(&guard) };
+        let scheduler = self.inner.scheduler_mut(&guard);
 
         if trigger == MergerTrigger::Closing {
             // Disable throttling on close:
@@ -490,7 +494,7 @@ impl<D: Directory + Send + Sync + 'static, C: Codec, MP: MergePolicy> MergeThrea
             Ok(()) => {}
         }
         let l = self.merge_scheduler.inner.lock.lock().unwrap();
-        let scheduler_mut = unsafe { self.merge_scheduler.inner.scheduler_mut(&l) };
+        let scheduler_mut = self.merge_scheduler.inner.scheduler_mut(&l);
         scheduler_mut
             .merge_tasks
             .drain_filter(|t| t.merge.id == one_merge.id);

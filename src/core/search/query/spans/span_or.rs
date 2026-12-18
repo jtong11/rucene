@@ -32,7 +32,7 @@ use error::{ErrorKind, Result};
 use core::codec::PostingIterator;
 use core::search::query::spans::span::term_keys;
 use std::cmp::{max, Ordering};
-use std::collections::BinaryHeap;
+use std::collections::binary_heap::BinaryHeap;
 use std::fmt;
 
 const SPAN_OR_QUERY: &str = "span_or";
@@ -205,11 +205,11 @@ impl<C: Codec> Weight<C> for SpanOrWeight<C> {
         SPAN_OR_QUERY
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.do_normalize(norm, boost)
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.do_value_for_normalization()
     }
 
@@ -237,9 +237,8 @@ pub struct SpanOrSpans<P: PostingIterator> {
     by_doc_queue: DisiPriorityQueue<SpansEnum<P>>,
     by_position_queue: BinaryHeap<SpansElement<P>>,
     top_position_spans_valid: bool,
-    positions_cost: f32,
+    positions_cost: f64,
     last_doc_two_phase_matched: DocId,
-    match_cost: f32,
     cost: usize,
     support_two_phase: bool,
 }
@@ -251,23 +250,17 @@ impl<P: PostingIterator> SpanOrSpans<P> {
         by_doc_queue: DisiPriorityQueue<SpansEnum<P>>,
         by_position_queue: BinaryHeap<SpansElement<P>>,
     ) -> Self {
-        let (positions_cost, match_cost, cost) = {
-            let mut sum_position_cost = 0.0f32;
-            let mut sum_approx_cost = 0.0f32;
-            let mut sum_weight = 0.0f32;
+        let (positions_cost, cost) = {
+            let mut sum_position_cost = 0.0f64;
+            let mut sum_weight = 0.0f64;
             let mut cost = 0;
             for spans in &by_doc_queue {
-                let cost_weight = max(spans.cost(), 1) as f32;
+                let cost_weight = max(spans.cost(), 1) as f64;
                 sum_position_cost += spans.positions_cost() * cost_weight;
-                sum_approx_cost += spans.match_cost() * cost_weight;
                 sum_weight += cost_weight;
                 cost += spans.cost();
             }
-            (
-                sum_position_cost / sum_weight,
-                sum_approx_cost / sum_weight,
-                cost,
-            )
+            (sum_position_cost / sum_weight, cost)
         };
 
         let support_two_phase = (&by_doc_queue)
@@ -280,7 +273,6 @@ impl<P: PostingIterator> SpanOrSpans<P> {
             top_position_spans_valid: false,
             positions_cost,
             last_doc_two_phase_matched: -1,
-            match_cost,
             cost,
             support_two_phase,
         }
@@ -291,7 +283,7 @@ impl<P: PostingIterator> SpanOrSpans<P> {
         // remove the head of the list as long as it does not match
         let current_doc = list_at_current_doc.doc;
         while list_at_current_doc.inner().support_two_phase() {
-            if list_at_current_doc.inner_mut().matches()? {
+            if list_at_current_doc.inner_mut().matches() {
                 // use this spans for positions at current doc:
                 list_at_current_doc.last_approx_match_doc = current_doc;
                 break;
@@ -310,7 +302,7 @@ impl<P: PostingIterator> SpanOrSpans<P> {
         Ok(true)
     }
 
-    fn fill_position_queue(&mut self) -> Result<()> {
+    fn fill_position_queue(&mut self) {
         // cualled at first next_start_position
         assert_eq!(self.by_position_queue.len(), 0);
         // add all matching Spans at current doc to by_position_queue
@@ -320,7 +312,7 @@ impl<P: PostingIterator> SpanOrSpans<P> {
                 || !list_at_current_doc.inner().support_two_phase()
                 || (list_at_current_doc.last_approx_non_match_doc != list_at_current_doc.doc
                     && (list_at_current_doc.last_approx_match_doc == list_at_current_doc.doc
-                        || list_at_current_doc.inner_mut().matches()?));
+                        || list_at_current_doc.inner_mut().matches()));
 
             if spans_at_doc_match {
                 assert_eq!(
@@ -328,7 +320,7 @@ impl<P: PostingIterator> SpanOrSpans<P> {
                     list_at_current_doc.doc
                 );
                 assert_eq!(list_at_current_doc.inner().start_position(), -1);
-                list_at_current_doc.inner_mut().next_start_position()?;
+                list_at_current_doc.inner_mut().next_start_position();
                 assert_ne!(
                     list_at_current_doc.inner().start_position(),
                     NO_MORE_POSITIONS
@@ -345,30 +337,28 @@ impl<P: PostingIterator> SpanOrSpans<P> {
             }
         }
         assert!(!self.by_position_queue.is_empty());
-        Ok(())
     }
 }
 
 impl<P: PostingIterator> Spans for SpanOrSpans<P> {
-    fn next_start_position(&mut self) -> Result<i32> {
+    fn next_start_position(&mut self) -> i32 {
         if !self.top_position_spans_valid {
             self.by_position_queue.clear();
-            self.fill_position_queue()?;
+            self.fill_position_queue();
             self.top_position_spans_valid = true;
         } else {
             self.by_position_queue
                 .peek_mut()
                 .unwrap()
-                .spans()
-                .next_start_position()?;
+                .spans_mut()
+                .next_start_position();
             self.top_position_spans_valid = true;
         }
-        Ok(self
-            .by_position_queue
+        self.by_position_queue
             .peek()
             .unwrap()
             .spans()
-            .start_position())
+            .start_position()
     }
 
     fn start_position(&self) -> i32 {
@@ -404,15 +394,23 @@ impl<P: PostingIterator> Spans for SpanOrSpans<P> {
             self.by_position_queue
                 .peek_mut()
                 .unwrap()
-                .spans()
+                .spans_mut()
                 .collect(collector)
         } else {
             Ok(())
         }
     }
 
-    fn positions_cost(&self) -> f32 {
+    fn positions_cost(&self) -> f64 {
         self.positions_cost
+    }
+
+    fn matches(&mut self) -> bool {
+        self.two_phase_current_doc_matches().unwrap_or(false)
+    }
+
+    fn support_two_phase(&self) -> bool {
+        self.support_two_phase
     }
 }
 
@@ -421,72 +419,52 @@ impl<P: PostingIterator> DocIterator for SpanOrSpans<P> {
         self.by_doc_queue.peek().doc
     }
 
-    fn next(&mut self) -> Result<i32> {
-        self.top_position_spans_valid = false;
-        let current_doc = self.by_doc_queue.peek().doc;
-        loop {
-            self.by_doc_queue.peek_mut().next_doc()?;
-            if self.by_doc_queue.peek().doc != current_doc {
-                break;
-            }
-        }
-        Ok(self.by_doc_queue.peek().doc)
-    }
-
-    fn advance(&mut self, target: i32) -> Result<i32> {
-        self.top_position_spans_valid = false;
-        loop {
-            self.by_doc_queue.peek_mut().advance(target)?;
-            if self.by_doc_queue.peek().doc >= target {
-                break;
-            }
-        }
-        Ok(self.by_doc_queue.peek().doc)
-    }
-
-    fn cost(&self) -> usize {
-        self.cost
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        self.two_phase_current_doc_matches()
-    }
-
-    fn match_cost(&self) -> f32 {
-        self.match_cost
-    }
-
-    fn support_two_phase(&self) -> bool {
-        self.support_two_phase
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         if self.support_two_phase {
             let doc = self.by_doc_queue.peek().doc;
             loop {
-                self.by_doc_queue.peek_mut().approximate_next()?;
+                self.by_doc_queue.peek_mut().next();
                 if self.by_doc_queue.peek().doc() != doc {
                     break;
                 }
             }
-            Ok(self.by_doc_queue.peek().doc)
+            self.by_doc_queue.peek().doc
         } else {
-            self.next()
+            self.top_position_spans_valid = false;
+            let current_doc = self.by_doc_queue.peek().doc;
+            loop {
+                self.by_doc_queue.peek_mut().next();
+                if self.by_doc_queue.peek().doc != current_doc {
+                    break;
+                }
+            }
+            self.by_doc_queue.peek().doc
         }
     }
 
-    fn approximate_advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         if self.support_two_phase {
             loop {
-                self.by_doc_queue.peek_mut().approximate_advance(target)?;
+                self.by_doc_queue.peek_mut().advance(target);
                 if self.by_doc_queue.peek().doc() >= target {
                     break;
                 }
             }
-            Ok(self.by_doc_queue.peek().doc)
+            self.by_doc_queue.peek().doc
         } else {
-            self.advance(target)
+            self.top_position_spans_valid = false;
+            loop {
+                self.by_doc_queue.peek_mut().advance(target);
+                if self.by_doc_queue.peek().doc >= target {
+                    break;
+                }
+            }
+            self.by_doc_queue.peek().doc
         }
+    }
+
+    fn cost(&self) -> usize {
+        self.cost
     }
 }
 
@@ -499,9 +477,13 @@ impl<P: PostingIterator> SpansElement<P> {
         SpansElement { spans_ptr }
     }
 
-    #[allow(clippy::mut_from_ref)]
     #[inline]
-    fn spans(&self) -> &mut SpansEnum<P> {
+    fn spans(&self) -> &SpansEnum<P> {
+        unsafe { &*self.spans_ptr }
+    }
+
+    #[inline]
+    fn spans_mut(&mut self) -> &mut SpansEnum<P> {
         unsafe { &mut *self.spans_ptr }
     }
 }
@@ -524,5 +506,259 @@ impl<P: PostingIterator> Ord for SpansElement<P> {
 impl<P: PostingIterator> PartialOrd for SpansElement<P> {
     fn partial_cmp(&self, other: &SpansElement<P>) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions, Term};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use core::search::query::spans::{SpanNearQuery, SpanTermQuery, SpanTermWeight};
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_span_or_query() {
+        // create index directory
+        let dir_name = "/tmp/span_or_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick red fox jumps over the sleepy cat";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox quick gox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown adult slave nice fox winde felt testcase gox quick jumps \
+                        over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown adult sick slave nice fox winde felt testcase fox quick \
+                        jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox quick jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_term_query3 =
+                SpanTermQuery::new(Term::new("title".into(), "cat".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                12,
+                false,
+            )
+            .unwrap();
+
+            let span_or_query = SpanOrQuery::new(vec![
+                SpanQueryEnum::Near(span_near_query),
+                SpanQueryEnum::Term(span_term_query3),
+            ])
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_or_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 6);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_term_query3 =
+                SpanTermQuery::new(Term::new("title".into(), "cat".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                6,
+                true,
+            )
+            .unwrap();
+
+            let span_or_query = SpanOrQuery::new(vec![
+                SpanQueryEnum::Near(span_near_query),
+                SpanQueryEnum::Term(span_term_query3),
+            ])
+            .unwrap();
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_or_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_or_query = SpanOrQuery::new(vec![
+                SpanQueryEnum::Term(span_term_query1),
+                SpanQueryEnum::Term(span_term_query2),
+            ])
+            .unwrap();
+            println!("span_or_query = {}", span_or_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_or_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 6);
+
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+            let reader = writer.get_reader(true, false).unwrap();
+            let span_term_weight1 =
+                SpanTermWeight::new(&span_term_query1, &index_searcher, None, true).unwrap();
+            let span_term_weight2 =
+                SpanTermWeight::new(&span_term_query2, &index_searcher, None, true).unwrap();
+            let span_or_weight = SpanOrWeight::new(
+                &span_or_query,
+                vec![
+                    SpanWeightEnum::Term(span_term_weight1),
+                    SpanWeightEnum::Term(span_term_weight2),
+                ],
+                &index_searcher,
+                vec![
+                    Term::new("title".into(), "dog".as_bytes().to_vec()),
+                    Term::new("title".into(), "quick".as_bytes().to_vec()),
+                ],
+            )
+            .unwrap();
+            for reader in reader.leaves() {
+                let explanation = span_or_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = span_or_weight.query_type();
+            assert_eq!(query_type, "span_or");
+            let needs_scores = span_or_weight.needs_scores();
+            assert_eq!(needs_scores, true);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

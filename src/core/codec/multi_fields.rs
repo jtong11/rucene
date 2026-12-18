@@ -25,10 +25,8 @@ use core::search::{DocIterator, Payload, NO_MORE_DOCS};
 use core::store::directory::Directory;
 use core::util::DocId;
 
-use error::ErrorKind::{CorruptIndex, UnsupportedOperation};
+use error::ErrorKind::UnsupportedOperation;
 use error::Result;
-
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem;
@@ -306,27 +304,27 @@ impl<T: PostingIterator> MultiPostingsIterator<T> {
 }
 
 impl<T: PostingIterator> PostingIterator for MultiPostingsIterator<T> {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         debug_assert!(self.current_index < self.num_subs);
         self.subs[self.current_index].postings_iter.freq()
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         debug_assert!(self.current_index < self.num_subs);
         self.subs[self.current_index].postings_iter.next_position()
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         debug_assert!(self.current_index < self.num_subs);
         self.subs[self.current_index].postings_iter.start_offset()
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn end_offset(&self) -> i32 {
         debug_assert!(self.current_index < self.num_subs);
         self.subs[self.current_index].postings_iter.end_offset()
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         debug_assert!(self.current_index < self.num_subs);
         self.subs[self.current_index].postings_iter.payload()
     }
@@ -337,49 +335,49 @@ impl<T: PostingIterator> DocIterator for MultiPostingsIterator<T> {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         loop {
             if self.current_index == self.num_subs {
                 if self.upto == self.num_subs - 1 {
                     self.doc = NO_MORE_DOCS;
-                    return Ok(self.doc);
+                    return self.doc;
                 } else {
                     self.upto += 1;
                     self.current_index = self.upto;
                     self.current_base = self.subs[self.current_index].slice.start;
                 }
             }
-            let doc = self.subs[self.current_index].postings_iter.next()?;
+            let doc = self.subs[self.current_index].postings_iter.next();
             if doc != NO_MORE_DOCS {
                 self.doc = self.current_base + doc;
-                return Ok(self.doc);
+                return self.doc;
             } else {
                 self.current_index = self.num_subs;
             }
         }
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         debug_assert!(target > self.doc);
         loop {
             if self.current_index < self.num_subs {
                 let doc = if target < self.current_base {
                     // target was in the previous slice but there was no matching doc after it
-                    self.subs[self.current_index].postings_iter.next()?
+                    self.subs[self.current_index].postings_iter.next()
                 } else {
                     self.subs[self.current_index]
                         .postings_iter
-                        .advance(target - self.current_base)?
+                        .advance(target - self.current_base)
                 };
                 if doc == NO_MORE_DOCS {
                     self.current_index = self.num_subs;
                 } else {
                     self.doc = doc + self.current_base;
-                    return Ok(self.doc);
+                    return self.doc;
                 }
             } else if self.upto == self.num_subs - 1 {
                 self.doc = NO_MORE_DOCS;
-                return Ok(self.doc);
+                return self.doc;
             } else {
                 self.upto += 1;
                 self.current_index = self.upto;
@@ -503,19 +501,19 @@ impl<C: Codec, T: Terms> Terms for MappedMultiTerms<C, T> {
     }
 
     fn size(&self) -> Result<i64> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn sum_total_term_freq(&self) -> Result<i64> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn sum_doc_freq(&self) -> Result<i64> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn doc_count(&self) -> Result<i32> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn has_freqs(&self) -> Result<bool> {
@@ -591,11 +589,11 @@ impl<C: Codec, T: TermIterator> TermIterator for MappedMultiTermsIterator<C, T> 
     }
 
     fn doc_freq(&mut self) -> Result<i32> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn total_term_freq(&mut self) -> Result<i64> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("".to_string()))
     }
 
     fn postings_with_flags(&mut self, flags: u16) -> Result<Self::Postings> {
@@ -764,8 +762,11 @@ impl<T: PostingIterator> MappingMultiPostingsIter<T> {
         self.doc_id_merger.reset()
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn current(&self) -> &mut MappingPostingsSub<T> {
+    fn current(&self) -> &MappingPostingsSub<T> {
+        unsafe { &*self.current }
+    }
+
+    fn current_mut(&mut self) -> &mut MappingPostingsSub<T> {
         unsafe { &mut *self.current }
     }
 }
@@ -773,35 +774,63 @@ impl<T: PostingIterator> MappingMultiPostingsIter<T> {
 unsafe impl<T: PostingIterator> Send for MappingMultiPostingsIter<T> {}
 
 impl<T: PostingIterator> PostingIterator for MappingMultiPostingsIter<T> {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         debug_assert!(!self.current.is_null());
-        self.current().postings.as_ref().unwrap().freq()
-    }
-
-    fn next_position(&mut self) -> Result<i32> {
-        debug_assert!(!self.current.is_null());
-        let pos = self.current().postings.as_mut().unwrap().next_position()?;
-        if pos < 0 {
-            bail!(CorruptIndex("position is negative".into()));
-        } else if pos > INDEX_MAX_POSITION {
-            bail!(CorruptIndex(format!("{} is too large", pos)));
+        if let Some(postings) = self.current().postings.as_ref() {
+            postings.freq()
+        } else {
+            // bail!(IllegalState("self.current. is none".into()))
+            return 0;
         }
-        Ok(pos)
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         debug_assert!(!self.current.is_null());
-        self.current().postings.as_ref().unwrap().start_offset()
+        let pos = match self.current_mut().postings.as_mut() {
+            Some(pos) => pos.next_position(),
+            _ => {
+                // bail!(IllegalState("position is none".into()));
+                return -1;
+            }
+        };
+        if pos < 0 {
+            // bail!(CorruptIndex("position is negative".into()));
+            return -1;
+        } else if pos > INDEX_MAX_POSITION {
+            // bail!(CorruptIndex(format!("{} is too large", pos)));
+            return -1;
+        }
+        pos
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         debug_assert!(!self.current.is_null());
-        self.current().postings.as_ref().unwrap().end_offset()
+        if let Some(postings) = self.current().postings.as_ref() {
+            postings.start_offset()
+        } else {
+            // bail!(IllegalState("current is none".into()))
+            return -1;
+        }
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn end_offset(&self) -> i32 {
         debug_assert!(!self.current.is_null());
-        self.current().postings.as_ref().unwrap().payload()
+        if let Some(postings) = self.current().postings.as_ref() {
+            postings.end_offset()
+        } else {
+            // bail!(IllegalState("current is none".into()))
+            return -1;
+        }
+    }
+
+    fn payload(&self) -> Payload {
+        debug_assert!(!self.current.is_null());
+        if let Some(postings) = self.current().postings.as_ref() {
+            postings.payload()
+        } else {
+            // bail!(IllegalState("current is none".into()))
+            return Payload::new();
+        }
     }
 }
 
@@ -814,18 +843,18 @@ impl<T: PostingIterator> DocIterator for MappingMultiPostingsIter<T> {
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
-        if let Some(sub) = self.doc_id_merger.next()? {
+    fn next(&mut self) -> DocId {
+        if let Ok(Some(sub)) = self.doc_id_merger.next() {
             self.current = sub;
-            Ok(sub.base().mapped_doc_id)
+            sub.base().mapped_doc_id
         } else {
             self.current = ptr::null_mut();
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         }
     }
 
-    fn advance(&mut self, _target: DocId) -> Result<DocId> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+    fn advance(&mut self, _target: DocId) -> DocId {
+        unreachable!()
     }
 
     fn cost(&self) -> usize {
@@ -861,9 +890,14 @@ impl<T: PostingIterator> MappingPostingsSub<T> {
 }
 
 impl<T: PostingIterator> DocIdMergerSub for MappingPostingsSub<T> {
-    fn next_doc(&mut self) -> Result<DocId> {
+    fn next_doc(&mut self) -> DocId {
         debug_assert!(self.postings.is_some());
-        self.postings.as_mut().unwrap().next()
+        if let Some(postings) = self.postings.as_mut() {
+            postings.next()
+        } else {
+            // bail!(IllegalState("postings is none".into()))
+            NO_MORE_DOCS
+        }
     }
 
     fn base(&self) -> &DocIdMergerSubBase {
@@ -885,35 +919,35 @@ pub enum MappedMultiPostingIterEnum<T: PostingIterator> {
 }
 
 impl<T: PostingIterator> PostingIterator for MappedMultiPostingIterEnum<T> {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.freq(),
             MappedMultiPostingIterEnum::Multi(i) => i.freq(),
         }
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.next_position(),
             MappedMultiPostingIterEnum::Multi(i) => i.next_position(),
         }
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.start_offset(),
             MappedMultiPostingIterEnum::Multi(i) => i.start_offset(),
         }
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn end_offset(&self) -> i32 {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.end_offset(),
             MappedMultiPostingIterEnum::Multi(i) => i.end_offset(),
         }
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.payload(),
             MappedMultiPostingIterEnum::Multi(i) => i.payload(),
@@ -929,21 +963,21 @@ impl<T: PostingIterator> DocIterator for MappedMultiPostingIterEnum<T> {
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.next(),
             MappedMultiPostingIterEnum::Multi(i) => i.next(),
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: i32) -> DocId {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.advance(target),
             MappedMultiPostingIterEnum::Multi(i) => i.advance(target),
         }
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: i32) -> DocId {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.slow_advance(target),
             MappedMultiPostingIterEnum::Multi(i) => i.slow_advance(target),
@@ -954,34 +988,6 @@ impl<T: PostingIterator> DocIterator for MappedMultiPostingIterEnum<T> {
         match self {
             MappedMultiPostingIterEnum::Mapped(i) => i.cost(),
             MappedMultiPostingIterEnum::Multi(i) => i.cost(),
-        }
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        match self {
-            MappedMultiPostingIterEnum::Mapped(i) => i.matches(),
-            MappedMultiPostingIterEnum::Multi(i) => i.matches(),
-        }
-    }
-
-    fn match_cost(&self) -> f32 {
-        match self {
-            MappedMultiPostingIterEnum::Mapped(i) => i.match_cost(),
-            MappedMultiPostingIterEnum::Multi(i) => i.match_cost(),
-        }
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        match self {
-            MappedMultiPostingIterEnum::Mapped(i) => i.approximate_next(),
-            MappedMultiPostingIterEnum::Multi(i) => i.approximate_next(),
-        }
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        match self {
-            MappedMultiPostingIterEnum::Mapped(i) => i.approximate_advance(target),
-            MappedMultiPostingIterEnum::Multi(i) => i.approximate_advance(target),
         }
     }
 }

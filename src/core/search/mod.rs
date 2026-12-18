@@ -83,7 +83,7 @@ pub trait DocIterator: Send {
     ///
     /// *NOTE:* after the iterator has exhausted you should not call this
     /// method, as it may result in unpredicted behavior.
-    fn next(&mut self) -> Result<DocId>;
+    fn next(&mut self) -> DocId;
 
     /// Advances to the first beyond the current whose document number is greater
     /// than or equal to _target_, and returns the document number itself.
@@ -100,17 +100,17 @@ pub trait DocIterator: Send {
     /// efficiency by some Scorers. If your implementation cannot efficiently
     /// determine that it should exhaust, it is recommended that you check for that
     /// value in each call to this method.
-    fn advance(&mut self, target: DocId) -> Result<DocId>;
+    fn advance(&mut self, target: DocId) -> DocId;
 
     /// Slow (linear) implementation of {@link #advance} relying on
     /// `next()` to advance beyond the target position.
-    fn slow_advance(&mut self, target: DocId) -> Result<DocId> {
+    fn slow_advance(&mut self, target: DocId) -> DocId {
         debug_assert!(self.doc_id() < target);
         let mut doc = self.doc_id();
         while doc < target {
-            doc = self.next()?;
+            doc = self.next();
         }
-        Ok(doc)
+        doc
     }
 
     /// Returns the estimated cost of this `DocIterator`.
@@ -119,40 +119,6 @@ pub trait DocIterator: Send {
     /// might match, but may be a rough heuristic, hardcoded value, or otherwise
     /// completely inaccurate.
     fn cost(&self) -> usize;
-
-    /// Return whether the current doc ID that `approximation()` is on matches. This
-    /// method should only be called when the iterator is positioned -- ie. not
-    /// when `DocIterator#doc_id()` is `-1` or
-    /// `NO_MORE_DOCS` -- and at most once.
-    fn matches(&mut self) -> Result<bool> {
-        Ok(true)
-    }
-
-    /// An estimate of the expected cost to determine that a single document `#matches()`.
-    /// This can be called before iterating the documents of `approximation()`.
-    /// Returns an expected cost in number of simple operations like addition, multiplication,
-    /// comparing two numbers and indexing an array.
-    /// The returned value must be positive.
-    fn match_cost(&self) -> f32 {
-        0f32
-    }
-
-    /// whether this iterator support *two phase iterator*, default to false
-    fn support_two_phase(&self) -> bool {
-        false
-    }
-
-    /// advance to the next approximate match doc, this works the same as Lucene's
-    /// `TwoPhaseIterator#next`
-    fn approximate_next(&mut self) -> Result<DocId> {
-        self.next()
-    }
-
-    /// Advances to the first approximate doc beyond the current doc, this works the
-    /// same as Lucene's `TwoPhaseIterator#advance`
-    fn approximate_advance(&mut self, target: DocId) -> Result<DocId> {
-        self.advance(target)
-    }
 }
 
 impl Eq for dyn DocIterator {}
@@ -180,14 +146,14 @@ impl DocIterator for EmptyDocIterator {
         self.doc_id
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         self.doc_id = NO_MORE_DOCS;
-        Ok(NO_MORE_DOCS)
+        NO_MORE_DOCS
     }
 
-    fn advance(&mut self, _target: DocId) -> Result<DocId> {
+    fn advance(&mut self, _target: DocId) -> DocId {
         self.doc_id = NO_MORE_DOCS;
-        Ok(NO_MORE_DOCS)
+        NO_MORE_DOCS
     }
 
     fn cost(&self) -> usize {
@@ -235,7 +201,7 @@ pub mod tests {
             self.current_doc_id
         }
 
-        fn next(&mut self) -> Result<DocId> {
+        fn next(&mut self) -> DocId {
             self.offset += 1;
 
             if (self.offset as usize) >= self.doc_ids.len() {
@@ -244,14 +210,14 @@ pub mod tests {
                 self.current_doc_id = self.doc_ids[self.offset as usize];
             }
 
-            Ok(self.doc_id())
+            self.doc_id()
         }
 
-        fn advance(&mut self, target: DocId) -> Result<DocId> {
+        fn advance(&mut self, target: DocId) -> DocId {
             loop {
-                let doc_id = self.next()?;
+                let doc_id = self.next();
                 if doc_id >= target {
-                    return Ok(doc_id);
+                    return doc_id;
                 }
             }
         }
@@ -272,8 +238,8 @@ pub mod tests {
     }
 
     impl<T: DocIterator> Scorer for MockSimpleScorer<T> {
-        fn score(&mut self) -> Result<f32> {
-            Ok(self.doc_id() as f32)
+        fn score(&mut self) -> f64 {
+            self.doc_id() as f64
         }
     }
 
@@ -282,31 +248,16 @@ pub mod tests {
             self.iterator.doc_id()
         }
 
-        fn next(&mut self) -> Result<DocId> {
+        fn next(&mut self) -> DocId {
             self.iterator.next()
         }
 
-        fn advance(&mut self, target: DocId) -> Result<DocId> {
+        fn advance(&mut self, target: DocId) -> DocId {
             self.iterator.advance(target)
         }
 
         fn cost(&self) -> usize {
             self.iterator.cost()
-        }
-        fn matches(&mut self) -> Result<bool> {
-            self.iterator.matches()
-        }
-
-        fn match_cost(&self) -> f32 {
-            self.iterator.match_cost()
-        }
-
-        fn approximate_next(&mut self) -> Result<DocId> {
-            self.iterator.approximate_next()
-        }
-
-        fn approximate_advance(&mut self, target: DocId) -> Result<DocId> {
-            self.iterator.approximate_advance(target)
         }
     }
 
@@ -332,9 +283,9 @@ pub mod tests {
             "mock"
         }
 
-        fn normalize(&mut self, _norm: f32, _boost: f32) {}
+        fn normalize(&mut self, _norm: f64, _boost: f64) {}
 
-        fn value_for_normalization(&self) -> f32 {
+        fn value_for_normalization(&self) -> f64 {
             0.0
         }
 
@@ -348,8 +299,9 @@ pub mod tests {
     }
 
     impl fmt::Display for MockSimpleWeight {
-        fn fmt(&self, _f: &mut fmt::Formatter) -> fmt::Result {
-            unimplemented!()
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            // unimplemented!()
+            write!(f, "MockWeight(doc_id.len = {})", &self.docs.len(),)
         }
     }
 

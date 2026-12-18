@@ -14,7 +14,6 @@
 use core::search::scorer::Scorer;
 use core::search::DocIterator;
 use core::util::DocId;
-use error::Result;
 
 const OPT_SCORE_THRESHOLD: usize = 100;
 
@@ -23,7 +22,7 @@ const OPT_SCORE_THRESHOLD: usize = 100;
 pub struct ReqOptScorer {
     req_scorer: Box<dyn Scorer>,
     opt_scorer: Box<dyn Scorer>,
-    scores_sum: f32,
+    scores_sum: f64,
     scores_num: usize,
 }
 
@@ -32,20 +31,20 @@ impl ReqOptScorer {
         ReqOptScorer {
             req_scorer,
             opt_scorer,
-            scores_sum: 0f32,
+            scores_sum: 0f64,
             scores_num: 0usize,
         }
     }
 }
 
 impl Scorer for ReqOptScorer {
-    fn score(&mut self) -> Result<f32> {
+    fn score(&mut self) -> f64 {
         let current_doc = self.req_scorer.doc_id();
-        let mut score = self.req_scorer.score()?;
+        let mut score = self.req_scorer.score();
 
         if self.scores_num > OPT_SCORE_THRESHOLD {
-            if 2.0 * score < self.scores_sum / self.scores_num as f32 {
-                return Ok(score);
+            if 2.0 * score < self.scores_sum / self.scores_num as f64 {
+                return score;
             }
         }
 
@@ -54,14 +53,14 @@ impl Scorer for ReqOptScorer {
 
         let mut opt_doc = self.opt_scorer.doc_id();
         if opt_doc < current_doc {
-            opt_doc = self.opt_scorer.advance(current_doc)?;
+            opt_doc = self.opt_scorer.advance(current_doc);
         }
 
         if opt_doc == current_doc {
-            score += self.opt_scorer.score()?;
+            score += self.opt_scorer.score();
         }
 
-        Ok(score)
+        score
     }
 }
 
@@ -70,28 +69,16 @@ impl DocIterator for ReqOptScorer {
         self.req_scorer.doc_id()
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         self.req_scorer.next()
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         self.req_scorer.advance(target)
     }
 
     fn cost(&self) -> usize {
         self.req_scorer.cost()
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        self.req_scorer.matches()
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        self.req_scorer.approximate_next()
-    }
-
-    fn approximate_advance(&mut self, target: DocId) -> Result<DocId> {
-        self.req_scorer.approximate_advance(target)
     }
 }
 
@@ -100,7 +87,7 @@ mod tests {
     use super::*;
     use core::search::scorer::*;
     use core::search::tests::*;
-    use core::search::*;
+    use core::search::NO_MORE_DOCS;
 
     #[test]
     fn test_score() {
@@ -116,15 +103,15 @@ mod tests {
 
         assert_eq!(scorer.doc_id(), -1);
 
-        assert_eq!(scorer.next().unwrap(), 2);
-        assert!((scorer.score().unwrap() - 6.0) < ::std::f32::EPSILON);
+        assert_eq!(scorer.next(), 2);
+        assert!((scorer.score() - 6.0) < ::std::f64::EPSILON);
 
-        assert_eq!(scorer.next().unwrap(), 3);
-        assert!((scorer.score().unwrap() - 9.0) < ::std::f32::EPSILON);
+        assert_eq!(scorer.next(), 3);
+        assert!((scorer.score() - 9.0) < ::std::f64::EPSILON);
 
-        assert_eq!(scorer.next().unwrap(), 5);
-        assert!((scorer.score().unwrap() - 20.0) < ::std::f32::EPSILON);
+        assert_eq!(scorer.next(), 5);
+        assert!((scorer.score() - 20.0) < ::std::f64::EPSILON);
 
-        assert_eq!(scorer.next().unwrap(), NO_MORE_DOCS);
+        assert_eq!(scorer.next(), NO_MORE_DOCS);
     }
 }

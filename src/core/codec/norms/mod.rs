@@ -38,7 +38,7 @@ use core::index::merge::{
 };
 use core::store::directory::Directory;
 use core::store::io::IndexOutput;
-use core::util::{Numeric, ReusableIterator};
+use core::util::{DocId, Numeric, ReusableIterator};
 
 use core::search::NO_MORE_DOCS;
 use error::Result;
@@ -175,12 +175,12 @@ impl NormsValuesSub {
 }
 
 impl DocIdMergerSub for NormsValuesSub {
-    fn next_doc(&mut self) -> Result<i32> {
+    fn next_doc(&mut self) -> DocId {
         self.doc_id += 1;
         if self.doc_id == self.max_doc {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.doc_id)
+            self.doc_id
         }
     }
 

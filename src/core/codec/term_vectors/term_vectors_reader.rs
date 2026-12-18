@@ -1328,16 +1328,21 @@ impl Clone for TVPostingsIterator {
 }
 
 impl PostingIterator for TVPostingsIterator {
-    fn freq(&self) -> Result<i32> {
-        self.check_doc()?;
-        Ok(self.term_freq)
+    fn freq(&self) -> i32 {
+        if let Err(_e) = self.check_doc() {
+            return 0;
+        }
+
+        self.term_freq
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         if self.doc != 0 {
-            bail!(IllegalState("".into()));
+            // bail!(IllegalState("".into()));
+            return -1;
         } else if self.i > self.term_freq - 1 {
-            bail!(IllegalState("Read past last position".into()));
+            // bail!(IllegalState("Read past last position".into()));
+            return -1;
         }
 
         self.i += 1;
@@ -1357,48 +1362,48 @@ impl PostingIterator for TVPostingsIterator {
         if self.data_index >= self.fields_data.positions.len()
             || self.fields_data.positions[self.data_index].is_empty()
         {
-            Ok(-1)
+            -1
         } else {
-            Ok(
-                self.fields_data.positions[self.data_index]
-                    [(self.position_index + self.i) as usize],
-            )
+            self.fields_data.positions[self.data_index][(self.position_index + self.i) as usize]
         }
     }
 
-    fn start_offset(&self) -> Result<i32> {
-        self.check_position()?;
+    fn start_offset(&self) -> i32 {
+        if let Err(_e) = self.check_position() {
+            return -1;
+        }
         if !self.fields_data.start_offsets.is_empty() {
-            Ok(self.fields_data.start_offsets[self.data_index]
-                [(self.position_index + self.i) as usize])
+            self.fields_data.start_offsets[self.data_index][(self.position_index + self.i) as usize]
         } else {
-            Ok(-1)
+            -1
         }
     }
 
-    fn end_offset(&self) -> Result<i32> {
-        self.check_position()?;
+    fn end_offset(&self) -> i32 {
+        if let Err(_e) = self.check_position() {
+            return -1;
+        }
         if !self.fields_data.start_offsets[self.data_index].is_empty() {
-            Ok(self.fields_data.start_offsets[self.data_index]
-                [(self.position_index + self.i) as usize]
-                + self.fields_data.lengths[self.data_index]
-                    [(self.position_index + self.i) as usize])
+            self.fields_data.start_offsets[self.data_index][(self.position_index + self.i) as usize]
+                + self.fields_data.lengths[self.data_index][(self.position_index + self.i) as usize]
         } else {
-            Ok(-1)
+            -1
         }
     }
 
-    fn payload(&self) -> Result<Payload> {
-        self.check_position()?;
+    fn payload(&self) -> Payload {
+        if let Err(_e) = self.check_position() {
+            return Payload::new();
+        }
         if self.fields_data.payload_index[self.data_index].is_empty()
             || self.payload_position.1 == 0
         {
-            Ok(Vec::with_capacity(0))
+            Payload::new()
         } else {
-            Ok(Vec::from(
+            Vec::from(
                 &self.fields_data.suffix_bytes
                     [self.payload_position.0..self.payload_position.0 + self.payload_position.1],
-            ))
+            )
         }
     }
 }
@@ -1408,16 +1413,16 @@ impl DocIterator for TVPostingsIterator {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         if self.doc == -1 {
             self.doc = 0;
         } else {
             self.doc = NO_MORE_DOCS;
         }
-        Ok(self.doc)
+        self.doc
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         self.slow_advance(target)
     }
 

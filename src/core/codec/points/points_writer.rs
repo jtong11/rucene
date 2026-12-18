@@ -148,7 +148,7 @@ impl<D: Directory, DW: Directory, C: Codec> PointsWriter for Lucene60PointsWrite
         {
             if field_info.point_dimension_count > 0 {
                 if field_info.point_dimension_count == 1 {
-                    let mut single_value_per_doc = false;
+                    let mut single_value_per_doc = true;
                     // Worst case total maximum size (if none of the points are deleted):
                     let mut total_max_size = 0;
                     for i in 0..merge_state.points_readers.len() {

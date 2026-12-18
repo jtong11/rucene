@@ -131,3 +131,145 @@ impl BlockTermState {
 }
 
 impl TermState for BlockTermState {}
+
+#[cfg(test)]
+pub mod tests {
+    use core::codec::{get_terms, SeekStatus, TermIterator, Terms};
+    use core::doc::{BinaryDocValuesField, Fieldable, IndexOptions, SortedSetDocValuesField};
+    use core::index::writer::default_index_writer;
+    use core::store::directory::close_dir;
+
+    #[test]
+    fn test_block_tree_basic() {
+        let dir_name = "/tmp/test_basic";
+        let (_directory, index_writer) = default_index_writer(dir_name);
+
+        let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+        let mut field = SortedSetDocValuesField::new("field", "a".as_bytes());
+        field.field.field_type.index_options = IndexOptions::Docs;
+        fields.push(Box::new(field));
+        let mut field = SortedSetDocValuesField::new("field", "b".as_bytes());
+        field.field.field_type.index_options = IndexOptions::Docs;
+        fields.push(Box::new(field));
+        let mut field = SortedSetDocValuesField::new("field", "c".as_bytes());
+        field.field.field_type.index_options = IndexOptions::Docs;
+        fields.push(Box::new(field));
+
+        index_writer.add_document(fields).unwrap();
+
+        let index_reader = index_writer.get_reader(true, false).unwrap();
+        let mut term_iterator = get_terms(&index_reader, "field")
+            .unwrap()
+            .unwrap()
+            .iterator()
+            .unwrap();
+        assert_eq!(
+            "a".as_bytes().to_vec(),
+            term_iterator.next().unwrap().unwrap()
+        );
+        assert_eq!(
+            "b".as_bytes().to_vec(),
+            term_iterator.next().unwrap().unwrap()
+        );
+        assert_eq!(
+            "c".as_bytes().to_vec(),
+            term_iterator.next().unwrap().unwrap()
+        );
+
+        assert!(term_iterator.seek_exact("a".as_bytes()).unwrap());
+        assert!(term_iterator.seek_exact("b".as_bytes()).unwrap());
+        assert!(term_iterator.seek_exact("c".as_bytes()).unwrap());
+
+        index_writer.close().unwrap();
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_block_tree_two_blocks() {
+        let dir_name = "/tmp/test_two_blocks";
+        let (_directory, index_writer) = default_index_writer(dir_name);
+
+        let mut terms = vec![];
+        for i in 0..36 {
+            let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+            let term = vec![(97 + i) as u8];
+            let mut field = BinaryDocValuesField::new("field", &term);
+            field.field.field_type.index_options = IndexOptions::Docs;
+            fields.push(Box::new(field));
+            index_writer.add_document(fields).unwrap();
+
+            terms.push(term);
+        }
+        for i in 0..36 {
+            let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+            let term = vec![109u8, (97 + i) as u8];
+            let mut field = BinaryDocValuesField::new("field", &term);
+            field.field.field_type.index_options = IndexOptions::Docs;
+            fields.push(Box::new(field));
+            index_writer.add_document(fields).unwrap();
+
+            terms.push(term);
+        }
+
+        index_writer.commit().unwrap();
+        index_writer.force_merge(1, true).unwrap();
+
+        let index_reader = index_writer.get_reader(true, false).unwrap();
+        let mut term_iterator = get_terms(&index_reader, "field")
+            .unwrap()
+            .unwrap()
+            .iterator()
+            .unwrap();
+        assert!(term_iterator.seek_exact("mo".as_bytes()).unwrap());
+
+        for _ in 0..1000 {
+            let ord: usize = rand::random();
+            let ord = ord % terms.len();
+            let term = &terms[ord];
+
+            assert!(term_iterator.seek_exact(term).unwrap());
+            assert_eq!(term.as_slice(), term_iterator.term().unwrap());
+        }
+
+        index_writer.close().unwrap();
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_block_tree_seek_ceil_not_found() {
+        let dir_name = "/tmp/test_seek_ceil_not_found";
+        let (_directory, index_writer) = default_index_writer(dir_name);
+
+        for i in 0..36 {
+            let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+            let term = vec![(97 + i) as u8];
+            let mut field = SortedSetDocValuesField::new("field", &term);
+            field.field.field_type.index_options = IndexOptions::Docs;
+            fields.push(Box::new(field));
+            let term = vec![109u8, (97 + i) as u8];
+            let mut field = SortedSetDocValuesField::new("field", &term);
+            field.field.field_type.index_options = IndexOptions::Docs;
+            fields.push(Box::new(field));
+
+            index_writer.add_document(fields).unwrap();
+        }
+
+        index_writer.commit().unwrap();
+        index_writer.force_merge(1, true).unwrap();
+
+        let index_reader = index_writer.get_reader(true, false).unwrap();
+        let mut term_iterator = get_terms(&index_reader, "field")
+            .unwrap()
+            .unwrap()
+            .iterator()
+            .unwrap();
+        assert_eq!(
+            SeekStatus::NotFound,
+            term_iterator.seek_ceil(&[34u8]).unwrap()
+        );
+        assert_eq!([97u8], term_iterator.term().unwrap());
+
+        index_writer.close().unwrap();
+        close_dir(dir_name).unwrap();
+    }
+}

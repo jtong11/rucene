@@ -33,7 +33,10 @@ use core::util::external::Deferred;
 use core::util::fst::{BytesStore, StoreBytesReader};
 use core::util::{Bits, BitsMut, BitsRef, DocId};
 
-use error::{ErrorKind::IllegalArgument, Result};
+use error::{
+    ErrorKind::{IllegalArgument, IllegalState},
+    Result,
+};
 
 use core::util::FixedBitSet;
 use std::any::Any;
@@ -147,11 +150,11 @@ impl<D: Directory + 'static, C: Codec> LeafReader for MergeReaderWrapper<D, C> {
 
     fn get_numeric_doc_values(&self, field: &str) -> Result<Box<dyn NumericDocValues>> {
         if let Some(field_info) = self.field_info(field) {
-            self.doc_values
-                .as_ref()
-                .unwrap()
-                .get_numeric(field_info)?
-                .get()
+            if let Some(doc_values) = self.doc_values.as_ref() {
+                doc_values.get_numeric(field_info)?.get()
+            } else {
+                bail!(IllegalState("doc_values is none".into()))
+            }
         } else {
             bail!(IllegalArgument(format!("field '{}' not exist!", field)))
         }
@@ -159,11 +162,11 @@ impl<D: Directory + 'static, C: Codec> LeafReader for MergeReaderWrapper<D, C> {
 
     fn get_binary_doc_values(&self, field: &str) -> Result<Box<dyn BinaryDocValues>> {
         if let Some(field_info) = self.field_info(field) {
-            self.doc_values
-                .as_ref()
-                .unwrap()
-                .get_binary(field_info)?
-                .get()
+            if let Some(doc_values) = self.doc_values.as_ref() {
+                doc_values.get_binary(field_info)?.get()
+            } else {
+                bail!(IllegalState("doc_values is none".into()))
+            }
         } else {
             bail!(IllegalArgument(format!("field '{}' not exist!", field)))
         }
@@ -171,11 +174,11 @@ impl<D: Directory + 'static, C: Codec> LeafReader for MergeReaderWrapper<D, C> {
 
     fn get_sorted_doc_values(&self, field: &str) -> Result<Box<dyn SortedDocValues>> {
         if let Some(field_info) = self.field_info(field) {
-            self.doc_values
-                .as_ref()
-                .unwrap()
-                .get_sorted(field_info)?
-                .get()
+            if let Some(doc_values) = self.doc_values.as_ref() {
+                doc_values.get_sorted(field_info)?.get()
+            } else {
+                bail!(IllegalState("doc_values is none".into()))
+            }
         } else {
             bail!(IllegalArgument(format!("field '{}' not exist!", field)))
         }
@@ -186,11 +189,11 @@ impl<D: Directory + 'static, C: Codec> LeafReader for MergeReaderWrapper<D, C> {
         field: &str,
     ) -> Result<Box<dyn SortedNumericDocValues>> {
         if let Some(field_info) = self.field_info(field) {
-            self.doc_values
-                .as_ref()
-                .unwrap()
-                .get_sorted_numeric(field_info)?
-                .get()
+            if let Some(doc_values) = self.doc_values.as_ref() {
+                doc_values.get_sorted_numeric(field_info)?.get()
+            } else {
+                bail!(IllegalState("doc_values is none".into()))
+            }
         } else {
             bail!(IllegalArgument(format!("field '{}' not exist!", field)))
         }
@@ -198,11 +201,11 @@ impl<D: Directory + 'static, C: Codec> LeafReader for MergeReaderWrapper<D, C> {
 
     fn get_sorted_set_doc_values(&self, field: &str) -> Result<Box<dyn SortedSetDocValues>> {
         if let Some(field_info) = self.field_info(field) {
-            self.doc_values
-                .as_ref()
-                .unwrap()
-                .get_sorted_set(field_info)?
-                .get()
+            if let Some(doc_values) = self.doc_values.as_ref() {
+                doc_values.get_sorted_set(field_info)?.get()
+            } else {
+                bail!(IllegalState("doc_values is none".into()))
+            }
         } else {
             bail!(IllegalArgument(format!("field '{}' not exist!", field)))
         }
@@ -219,10 +222,11 @@ impl<D: Directory + 'static, C: Codec> LeafReader for MergeReaderWrapper<D, C> {
 
     fn get_docs_with_field(&self, field: &str) -> Result<Box<dyn BitsMut>> {
         if let Some(field_info) = self.field_info(field) {
-            self.doc_values
-                .as_ref()
-                .unwrap()
-                .get_docs_with_field(field_info)
+            if let Some(doc_values) = self.doc_values.as_ref() {
+                doc_values.get_docs_with_field(field_info)
+            } else {
+                bail!(IllegalState("doc_values is none".into()))
+            }
         } else {
             bail!(IllegalArgument(format!("field '{}' not exist!", field)))
         }
@@ -504,11 +508,17 @@ impl<T: Fields> Fields for SortingFields<T> {
 
     fn terms(&self, field: &str) -> Result<Option<Self::Terms>> {
         match self.fields.terms(field)? {
-            Some(terms) => Ok(Some(SortingTerms::new(
-                terms,
-                self.infos.field_info_by_name(field).unwrap().index_options,
-                Arc::clone(&self.doc_map),
-            ))),
+            Some(terms) => {
+                if let Some(field_info_by_name) = self.infos.field_info_by_name(field) {
+                    Ok(Some(SortingTerms::new(
+                        terms,
+                        field_info_by_name.index_options,
+                        Arc::clone(&self.doc_map),
+                    )))
+                } else {
+                    bail!(IllegalState(format!("field {} is none ,", field)))
+                }
+            }
             None => Ok(None),
         }
     }
@@ -706,7 +716,7 @@ impl<T: PostingIterator> SortingPostingsIterator<T> {
             let mut output = RAMOutputStream::from_store(file);
             let mut i = 0;
             loop {
-                let doc = postings.next()?;
+                let doc = postings.next();
                 if doc == NO_MORE_DOCS {
                     break;
                 }
@@ -750,14 +760,14 @@ impl<T: PostingIterator> SortingPostingsIterator<T> {
         output: &mut impl IndexOutput,
         store_offsets: bool,
     ) -> Result<()> {
-        let freq = input.freq()?;
+        let freq = input.freq();
         output.write_vint(freq)?;
 
         let mut prev_position = 0;
         let mut prev_end_offset = 0;
         for _i in 0..freq {
-            let pos = input.next_position()?;
-            let payload = input.payload()?;
+            let pos = input.next_position();
+            let payload = input.payload();
             // The low-order bit of token is set only if there is a payload, the
             // previous bits are the delta-encoded position.
             let token = (pos - prev_position) << 1 | if payload.is_empty() { 0 } else { 1 };
@@ -765,8 +775,8 @@ impl<T: PostingIterator> SortingPostingsIterator<T> {
             prev_position = pos;
             if store_offsets {
                 // don't encode offsets if the are not stored
-                let start_offset = input.start_offset()?;
-                let end_offset = input.end_offset()?;
+                let start_offset = input.start_offset();
+                let end_offset = input.end_offset();
                 output.write_vint(start_offset - prev_end_offset)?;
                 output.write_vint(end_offset - start_offset)?;
                 prev_end_offset = end_offset;
@@ -791,22 +801,26 @@ impl<T: PostingIterator> DocIterator for SortingPostingsIterator<T> {
         }
     }
 
-    fn next(&mut self) -> Result<i32> {
+    fn next(&mut self) -> i32 {
         self.doc_it += 1;
         if self.doc_it >= self.upto {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            self.posting_input
-                .seek(self.docs_and_offsets[self.doc_it as usize].offset)?;
-            self.curr_freq = self.posting_input.read_vint()?;
+            if let Err(_e) = self
+                .posting_input
+                .seek(self.docs_and_offsets[self.doc_it as usize].offset)
+            {
+                return NO_MORE_DOCS;
+            }
+            self.curr_freq = self.posting_input.read_vint().unwrap();
             // reset variables used in next_position
             self.pos = 0;
             self.end_offset = 0;
-            Ok(self.docs_and_offsets[self.doc_it as usize].doc)
+            self.docs_and_offsets[self.doc_it as usize].doc
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<i32> {
+    fn advance(&mut self, target: i32) -> i32 {
         // need to support it for checkIndex, but in practice it won't be called, so
         // don't bother to implement efficiently for now.
         self.slow_advance(target)
@@ -818,38 +832,38 @@ impl<T: PostingIterator> DocIterator for SortingPostingsIterator<T> {
 }
 
 impl<T: PostingIterator> PostingIterator for SortingPostingsIterator<T> {
-    fn freq(&self) -> Result<i32> {
-        Ok(self.curr_freq)
+    fn freq(&self) -> i32 {
+        self.curr_freq
     }
 
-    fn next_position(&mut self) -> Result<i32> {
-        let token = self.posting_input.read_vint()?;
+    fn next_position(&mut self) -> i32 {
+        let token = self.posting_input.read_vint().unwrap();
         debug_assert!(token >= 0);
         self.pos += token >> 1;
         if self.store_offsets {
-            self.start_offset = self.end_offset + self.posting_input.read_vint()?;
-            self.end_offset = self.start_offset + self.posting_input.read_vint()?;
+            self.start_offset = self.end_offset + self.posting_input.read_vint().unwrap();
+            self.end_offset = self.start_offset + self.posting_input.read_vint().unwrap();
         }
         if token & 1 != 0 {
-            let payload_len = self.posting_input.read_vint()? as usize;
+            let payload_len = self.posting_input.read_vint().unwrap() as usize;
             self.payload.resize(payload_len, 0);
-            self.posting_input.read_exact(&mut self.payload)?;
+            self.posting_input.read_exact(&mut self.payload).unwrap();
         } else {
             self.payload.clear();
         }
-        Ok(self.pos)
+        self.pos
     }
 
-    fn start_offset(&self) -> Result<i32> {
-        Ok(self.start_offset)
+    fn start_offset(&self) -> i32 {
+        self.start_offset
     }
 
-    fn end_offset(&self) -> Result<i32> {
-        Ok(self.end_offset)
+    fn end_offset(&self) -> i32 {
+        self.end_offset
     }
 
-    fn payload(&self) -> Result<Vec<u8>> {
-        Ok(self.payload.clone())
+    fn payload(&self) -> Payload {
+        self.payload.clone()
     }
 }
 
@@ -877,12 +891,12 @@ impl<T: PostingIterator> SortingDocsIterator<T> {
         let mut i = 0;
         let mut docs_and_freqs = Vec::with_capacity(64);
         loop {
-            let doc = posting.next()?;
+            let doc = posting.next();
             if doc == NO_MORE_DOCS {
                 break;
             }
             let new_doc = doc_map.old_to_new(doc);
-            let freq = if with_freqs { posting.freq()? } else { 0 };
+            let freq = if with_freqs { posting.freq() } else { 0 };
             docs_and_freqs.push(DocAndFreq { doc: new_doc, freq });
             i += 1;
         }
@@ -902,28 +916,28 @@ impl<T: PostingIterator> SortingDocsIterator<T> {
 }
 
 impl<T: PostingIterator> PostingIterator for SortingDocsIterator<T> {
-    fn freq(&self) -> Result<i32> {
-        Ok(if self.with_freqs && self.doc_it < self.upto {
+    fn freq(&self) -> i32 {
+        if self.with_freqs && self.doc_it < self.upto {
             self.docs_and_freqs[self.doc_it as usize].freq
         } else {
             -1
-        })
+        }
     }
 
-    fn next_position(&mut self) -> Result<i32> {
-        Ok(-1)
+    fn next_position(&mut self) -> i32 {
+        -1
     }
 
-    fn start_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn start_offset(&self) -> i32 {
+        -1
     }
 
-    fn end_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn end_offset(&self) -> i32 {
+        -1
     }
 
-    fn payload(&self) -> Result<Vec<u8>> {
-        Ok(Vec::with_capacity(0))
+    fn payload(&self) -> Payload {
+        Payload::new()
     }
 }
 
@@ -938,16 +952,16 @@ impl<T: PostingIterator> DocIterator for SortingDocsIterator<T> {
         }
     }
 
-    fn next(&mut self) -> Result<i32> {
+    fn next(&mut self) -> i32 {
         self.doc_it += 1;
         if self.doc_it >= self.upto {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.docs_and_freqs[self.doc_it as usize].doc)
+            self.docs_and_freqs[self.doc_it as usize].doc
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<i32> {
+    fn advance(&mut self, target: i32) -> i32 {
         // need to support it for checkIndex, but in practice it won't be called, so
         // don't bother to implement efficiently for now.
         self.slow_advance(target)
@@ -965,7 +979,7 @@ pub enum SortingPostingIterEnum<T: PostingIterator> {
 }
 
 impl<T: PostingIterator> PostingIterator for SortingPostingIterEnum<T> {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         match self {
             SortingPostingIterEnum::Posting(i) => i.freq(),
             SortingPostingIterEnum::Doc(i) => i.freq(),
@@ -973,7 +987,7 @@ impl<T: PostingIterator> PostingIterator for SortingPostingIterEnum<T> {
         }
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         match self {
             SortingPostingIterEnum::Posting(i) => i.next_position(),
             SortingPostingIterEnum::Doc(i) => i.next_position(),
@@ -981,7 +995,7 @@ impl<T: PostingIterator> PostingIterator for SortingPostingIterEnum<T> {
         }
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         match self {
             SortingPostingIterEnum::Posting(i) => i.start_offset(),
             SortingPostingIterEnum::Doc(i) => i.start_offset(),
@@ -989,7 +1003,7 @@ impl<T: PostingIterator> PostingIterator for SortingPostingIterEnum<T> {
         }
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn end_offset(&self) -> i32 {
         match self {
             SortingPostingIterEnum::Posting(i) => i.end_offset(),
             SortingPostingIterEnum::Doc(i) => i.end_offset(),
@@ -997,7 +1011,7 @@ impl<T: PostingIterator> PostingIterator for SortingPostingIterEnum<T> {
         }
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         match self {
             SortingPostingIterEnum::Posting(i) => i.payload(),
             SortingPostingIterEnum::Doc(i) => i.payload(),
@@ -1015,7 +1029,7 @@ impl<T: PostingIterator> DocIterator for SortingPostingIterEnum<T> {
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         match self {
             SortingPostingIterEnum::Posting(i) => i.next(),
             SortingPostingIterEnum::Doc(i) => i.next(),
@@ -1023,7 +1037,7 @@ impl<T: PostingIterator> DocIterator for SortingPostingIterEnum<T> {
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: i32) -> DocId {
         match self {
             SortingPostingIterEnum::Posting(i) => i.advance(target),
             SortingPostingIterEnum::Doc(i) => i.advance(target),
@@ -1031,7 +1045,7 @@ impl<T: PostingIterator> DocIterator for SortingPostingIterEnum<T> {
         }
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: i32) -> DocId {
         match self {
             SortingPostingIterEnum::Posting(i) => i.slow_advance(target),
             SortingPostingIterEnum::Doc(i) => i.slow_advance(target),
@@ -1044,38 +1058,6 @@ impl<T: PostingIterator> DocIterator for SortingPostingIterEnum<T> {
             SortingPostingIterEnum::Posting(i) => i.cost(),
             SortingPostingIterEnum::Doc(i) => i.cost(),
             SortingPostingIterEnum::Raw(i) => i.cost(),
-        }
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        match self {
-            SortingPostingIterEnum::Posting(i) => i.matches(),
-            SortingPostingIterEnum::Doc(i) => i.matches(),
-            SortingPostingIterEnum::Raw(i) => i.matches(),
-        }
-    }
-
-    fn match_cost(&self) -> f32 {
-        match self {
-            SortingPostingIterEnum::Posting(i) => i.match_cost(),
-            SortingPostingIterEnum::Doc(i) => i.match_cost(),
-            SortingPostingIterEnum::Raw(i) => i.match_cost(),
-        }
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        match self {
-            SortingPostingIterEnum::Posting(i) => i.approximate_next(),
-            SortingPostingIterEnum::Doc(i) => i.approximate_next(),
-            SortingPostingIterEnum::Raw(i) => i.approximate_next(),
-        }
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        match self {
-            SortingPostingIterEnum::Posting(i) => i.approximate_advance(target),
-            SortingPostingIterEnum::Doc(i) => i.approximate_advance(target),
-            SortingPostingIterEnum::Raw(i) => i.approximate_advance(target),
         }
     }
 }

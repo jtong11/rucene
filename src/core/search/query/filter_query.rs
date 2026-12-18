@@ -36,7 +36,7 @@ pub trait FilterFunction<C: Codec>: fmt::Display {
 
 pub trait LeafFilterFunction: Send + Sync {
     /// return true if matching doc can be collected, else the doc would be skipped
-    fn matches(&mut self, doc_id: DocId) -> Result<bool>;
+    fn matches(&mut self, doc_id: DocId) -> bool;
 }
 
 /// a `Query` wrapper that do extra filters for matched docs
@@ -118,11 +118,11 @@ impl<C: Codec> Weight<C> for FilterWeight<C> {
         FILTER_QUERY
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.weight.normalize(norm, boost)
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.weight.value_for_normalization()
     }
 
@@ -158,16 +158,27 @@ struct FilterScorer {
 }
 
 impl FilterScorer {
-    fn two_phase_next(&mut self) -> Result<DocId> {
+    fn two_phase_next(&mut self) -> DocId {
         let mut doc = self.doc_id();
         loop {
             if doc == NO_MORE_DOCS {
-                return Ok(NO_MORE_DOCS);
-            } else if self.matches()? {
-                return Ok(doc);
+                return NO_MORE_DOCS;
+            } else if self.matches() {
+                return doc;
             }
-            doc = self.scorer.approximate_next()?;
+            doc = self.scorer.next();
         }
+    }
+
+    fn matches(&mut self) -> bool {
+        let doc = self.doc_id();
+        for filter in &mut self.filters {
+            if !filter.matches(doc) {
+                return false;
+            }
+        }
+        // self.scorer.matches()
+        true
     }
 }
 
@@ -176,50 +187,23 @@ impl DocIterator for FilterScorer {
         self.scorer.doc_id()
     }
 
-    fn next(&mut self) -> Result<DocId> {
-        self.approximate_next()
+    fn next(&mut self) -> DocId {
+        self.scorer.next();
+        self.two_phase_next()
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
-        self.approximate_advance(target)
+    fn advance(&mut self, target: DocId) -> DocId {
+        self.scorer.advance(target);
+        self.two_phase_next()
     }
 
     fn cost(&self) -> usize {
         self.scorer.cost()
     }
-
-    fn matches(&mut self) -> Result<bool> {
-        let doc = self.doc_id();
-        for filter in &mut self.filters {
-            if !filter.matches(doc)? {
-                return Ok(false);
-            }
-        }
-        self.scorer.matches()
-    }
-
-    fn match_cost(&self) -> f32 {
-        // TODO, currently not sure how to compare func cost with doc iterator cost
-        1.0 * self.filters.len() as f32
-    }
-
-    fn support_two_phase(&self) -> bool {
-        true
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        self.scorer.approximate_next()?;
-        self.two_phase_next()
-    }
-
-    fn approximate_advance(&mut self, target: DocId) -> Result<DocId> {
-        self.scorer.approximate_advance(target)?;
-        self.two_phase_next()
-    }
 }
 
 impl Scorer for FilterScorer {
-    fn score(&mut self) -> Result<f32> {
+    fn score(&mut self) -> f64 {
         self.scorer.score()
     }
 

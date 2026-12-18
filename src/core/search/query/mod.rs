@@ -154,10 +154,10 @@ pub trait Weight<C: Codec>: Display {
     }
 
     /// Assigns the query normalization factor and boost to this.
-    fn normalize(&mut self, norm: f32, boost: f32);
+    fn normalize(&mut self, norm: f64, boost: f64);
 
     /// The value for normalization of contained query clauses (e.g. sum of squared weights).
-    fn value_for_normalization(&self) -> f32;
+    fn value_for_normalization(&self) -> f64;
 
     fn needs_scores(&self) -> bool;
 

@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Deref;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
 use crossbeam::channel::{unbounded, Receiver, Sender};
@@ -36,15 +37,13 @@ use core::search::similarity::{
 use core::search::statistics::{CollectionStatistics, TermStatistics};
 use core::search::NO_MORE_DOCS;
 use core::util::external::{DefaultContext, ThreadPool, ThreadPoolBuilder};
-use core::util::{Bits, DocId, KeyedContext};
+use core::util::{Bits, DocId, FixedBitSet, KeyedContext};
 
 use error::{Error, ErrorKind, Result};
 
 const MAX_DOCS_PER_SLICE: i32 = 250_000;
 const MAX_SEGMENTS_PER_SLICE: i32 = 20;
 const MIN_PARALLEL_SLICES: i32 = 3;
-
-const DEFAULT_DISMATCH_NEXT_LIMIT: usize = 500_000;
 
 pub struct TermContext<S: TermState> {
     pub doc_freq: i32,
@@ -163,7 +162,7 @@ impl<C: Codec> Similarity<C> for NonScoringSimilarity {
         _collection_stats: &CollectionStatistics,
         _term_stats: &[TermStatistics],
         _context: Option<&KeyedContext>,
-        _boost: f32,
+        _boost: f64,
     ) -> Box<dyn SimWeight<C>> {
         Box::new(NonScoringSimWeight {})
     }
@@ -178,11 +177,11 @@ impl fmt::Display for NonScoringSimilarity {
 struct NonScoringSimWeight;
 
 impl<C: Codec> SimWeight<C> for NonScoringSimWeight {
-    fn get_value_for_normalization(&self) -> f32 {
-        1.0f32
+    fn get_value_for_normalization(&self) -> f64 {
+        1.0f64
     }
 
-    fn normalize(&mut self, _query_norm: f32, _boost: f32) {}
+    fn normalize(&mut self, _query_norm: f64, _boost: f64) {}
 
     fn sim_scorer(&self, _reader: &SearchLeafReader<C>) -> Result<Box<dyn SimScorer>> {
         Ok(Box::new(NonScoringSimScorer {}))
@@ -192,12 +191,12 @@ impl<C: Codec> SimWeight<C> for NonScoringSimWeight {
 struct NonScoringSimScorer;
 
 impl SimScorer for NonScoringSimScorer {
-    fn score(&mut self, _doc: i32, _freq: f32) -> Result<f32> {
-        Ok(0f32)
+    fn score(&mut self, _doc: i32, _freq: f64) -> f64 {
+        0.0f64
     }
 
-    fn compute_slop_factor(&self, _distance: i32) -> f32 {
-        1.0f32
+    fn compute_slop_factor(&self, _distance: i32) -> f64 {
+        1.0f64
     }
 }
 
@@ -280,19 +279,14 @@ pub struct DefaultIndexSearcher<
 
     sim_producer: SP,
     collection_statistics: HashMap<String, CollectionStatistics>,
-
-    // dismatch next limit to break.
-    next_limit: usize,
+    channel: Option<(Sender<i32>, Receiver<i32>)>,
 }
 
 impl<C: Codec, R: IndexReader<Codec = C> + ?Sized, IR: Deref<Target = R>>
     DefaultIndexSearcher<C, R, IR, DefaultSimilarityProducer>
 {
-    pub fn new(
-        reader: IR,
-        next_limit: Option<usize>,
-    ) -> DefaultIndexSearcher<C, R, IR, DefaultSimilarityProducer> {
-        Self::with_similarity(reader, DefaultSimilarityProducer {}, next_limit)
+    pub fn new(reader: IR) -> DefaultIndexSearcher<C, R, IR, DefaultSimilarityProducer> {
+        Self::with_similarity(reader, DefaultSimilarityProducer {})
     }
 }
 
@@ -303,11 +297,7 @@ where
     IR: Deref<Target = R>,
     SP: SimilarityProducer<C>,
 {
-    pub fn with_similarity(
-        reader: IR,
-        sim_producer: SP,
-        next_limit: Option<usize>,
-    ) -> DefaultIndexSearcher<C, R, IR, SP> {
+    pub fn with_similarity(reader: IR, sim_producer: SP) -> DefaultIndexSearcher<C, R, IR, SP> {
         let mut leaves = reader.leaves();
         leaves.sort_by(|l1, l2| l2.reader.max_doc().cmp(&l1.reader.max_doc()));
 
@@ -358,7 +348,7 @@ where
             collection_statistics,
             thread_pool: None,
             leaf_ord_slices: vec![],
-            next_limit: next_limit.unwrap_or(DEFAULT_DISMATCH_NEXT_LIMIT),
+            channel: None,
         }
     }
 
@@ -382,6 +372,23 @@ where
         );
     }
 
+    pub fn set_counter_callback<F: Fn() -> () + 'static + Send>(&mut self, f: F) {
+        if self.channel.is_none() {
+            self.channel = Some(unbounded());
+            let receiver = self.channel.as_ref().unwrap().1.clone();
+            std::thread::spawn(move || {
+                while let Ok(v) = receiver.recv() {
+                    if v == 1 {
+                        f();
+                    } else {
+                        return;
+                    }
+                }
+                println!("counter callback thread failed.");
+            });
+        }
+    }
+
     pub fn set_query_cache(&mut self, cache: Arc<dyn QueryCache<C>>) {
         self.query_cache = cache;
     }
@@ -394,10 +401,33 @@ where
         scorer: &mut S,
         collector: &mut T,
         live_docs: &B,
-        next_limit: usize,
     ) -> Result<()> {
         let mut bulk_scorer = BulkScorer::new(scorer);
-        match bulk_scorer.score(collector, Some(live_docs), 0, NO_MORE_DOCS, next_limit) {
+        match bulk_scorer.score(collector, Some(live_docs), 0, NO_MORE_DOCS) {
+            Err(Error(ErrorKind::Collector(collector::ErrorKind::CollectionTerminated), _)) => {
+                // Collection was terminated prematurely
+                Ok(())
+            }
+            Err(Error(ErrorKind::Collector(collector::ErrorKind::LeafCollectionTerminated), _))
+            | Ok(_) => {
+                // Leaf collection was terminated prematurely,
+                // continue with the following leaf
+                Ok(())
+            }
+            Err(e) => {
+                // something goes wrong, stop search and return error!
+                Err(e)
+            }
+        }
+    }
+
+    fn do_search_fixed<S: Scorer + ?Sized, T: Collector>(
+        scorer: &mut S,
+        collector: &mut T,
+        live_docs: Option<Arc<FixedBitSet>>,
+    ) -> Result<()> {
+        let mut bulk_scorer = BulkScorer::new(scorer);
+        match bulk_scorer.score_fixed(collector, live_docs, 0, NO_MORE_DOCS) {
             Err(Error(ErrorKind::Collector(collector::ErrorKind::CollectionTerminated), _)) => {
                 // Collection was terminated prematurely
                 Ok(())
@@ -502,20 +532,36 @@ where
                     );
                     continue;
                 }
-                let live_docs = reader.reader.live_docs();
 
-                match Self::do_search(&mut *scorer, collector, live_docs.as_ref(), self.next_limit)
-                {
-                    Ok(()) => {}
-                    Err(Error(
-                        ErrorKind::Collector(collector::ErrorKind::CollectionTimeout),
-                        _,
-                    )) => {
-                        // Collection timeout, we must terminate the search
-                        break;
+                if false {
+                    let live_docs = reader.reader.live_docs();
+                    match Self::do_search(&mut *scorer, collector, live_docs.as_ref()) {
+                        Ok(()) => {}
+                        Err(Error(
+                            ErrorKind::Collector(collector::ErrorKind::CollectionTimeout),
+                            _,
+                        )) => {
+                            // Collection timeout, we must terminate the search
+                            break;
+                        }
+                        Err(e) => {
+                            return Err(e);
+                        }
                     }
-                    Err(e) => {
-                        return Err(e);
+                } else {
+                    let live_docs = reader.reader.live_docs_fixed();
+                    match Self::do_search_fixed(&mut *scorer, collector, live_docs) {
+                        Ok(()) => {}
+                        Err(Error(
+                            ErrorKind::Collector(collector::ErrorKind::CollectionTimeout),
+                            _,
+                        )) => {
+                            // Collection timeout, we must terminate the search
+                            break;
+                        }
+                        Err(e) => {
+                            return Err(e);
+                        }
                     }
                 }
             }
@@ -565,65 +611,75 @@ where
                 }
 
                 if !scorer_and_collectors.is_empty() {
-                    let next_limit = self.next_limit;
-
+                    let counter = self.channel.clone();
                     thread_pool.execute(move |_| {
-                        for (w, leaf_ctx_ptr, mut collector) in scorer_and_collectors {
-                            let weight = unsafe { &*(w as *const Box<dyn Weight<C>>) };
-                            let reader = unsafe { &(*leaf_ctx_ptr.reader) };
-                            let parent = unsafe { &(*leaf_ctx_ptr.parent) };
-                            let leaf_ctx = LeafReaderContext::new(
-                                parent,
-                                reader,
-                                leaf_ctx_ptr.ord,
-                                leaf_ctx_ptr.doc_base,
-                            );
+                        let search_task = || {
+                            for (w, leaf_ctx_ptr, mut collector) in scorer_and_collectors {
+                                let weight = unsafe { &*(w as *const Box<dyn Weight<C>>) };
+                                let reader = unsafe { &(*leaf_ctx_ptr.reader) };
+                                let parent = unsafe { &(*leaf_ctx_ptr.parent) };
+                                let leaf_ctx = LeafReaderContext::new(
+                                    parent,
+                                    reader,
+                                    leaf_ctx_ptr.ord,
+                                    leaf_ctx_ptr.doc_base,
+                                );
 
-                            if let Some(mut scorer) =
-                                weight.create_scorer(&leaf_ctx).unwrap_or(None)
-                            {
-                                let live_docs = leaf_ctx.reader.live_docs();
-
-                                let should_terminate = match Self::do_search(
-                                    scorer.as_mut(),
-                                    &mut collector,
-                                    live_docs.as_ref(),
-                                    next_limit,
-                                ) {
-                                    Ok(()) => false,
-                                    Err(Error(
-                                        ErrorKind::Collector(
-                                            collector::ErrorKind::CollectionTimeout,
-                                        ),
-                                        _,
-                                    )) => {
-                                        // Collection timeout, we must terminate the search
-                                        true
-                                    }
-                                    Err(e) => {
+                                if let Some(mut scorer) =
+                                    weight.create_scorer(&leaf_ctx).unwrap_or(None)
+                                {
+                                    let live_docs = leaf_ctx.reader.live_docs_fixed();
+                                    let should_terminate = match Self::do_search_fixed(
+                                        scorer.as_mut(),
+                                        &mut collector,
+                                        live_docs,
+                                    ) {
+                                        Ok(()) => false,
+                                        Err(Error(
+                                            ErrorKind::Collector(
+                                                collector::ErrorKind::CollectionTimeout,
+                                            ),
+                                            _,
+                                        )) => {
+                                            // Collection timeout, we must terminate the search
+                                            true
+                                        }
+                                        Err(e) => {
+                                            error!(
+                                                "do search parallel failed by '{:?}', may return \
+                                                 partial result",
+                                                e
+                                            );
+                                            true
+                                        }
+                                    };
+                                    if let Err(e) = collector.finish_leaf() {
                                         error!(
-                                            "do search parallel failed by '{:?}', may return \
+                                            "finish search parallel failed by '{:?}', may return \
                                              partial result",
                                             e
                                         );
-                                        true
                                     }
-                                };
-                                if let Err(e) = collector.finish_leaf() {
-                                    error!(
-                                        "finish search parallel failed by '{:?}', may return \
-                                         partial result",
-                                        e
-                                    );
+                                    if should_terminate {
+                                        break;
+                                    }
                                 }
-                                if should_terminate {
-                                    break;
-                                }
+                            }
+                        };
+                        if let Err(e) = catch_unwind(AssertUnwindSafe(search_task)) {
+                            warn!(
+                                "search task panic. id={:?}, err={:?}",
+                                std::thread::current().id(),
+                                e
+                            );
+                            if let Some((sender, _)) = counter {
+                                let _ = sender.send(1);
                             }
                         }
                     });
                 }
             }
+
             return collector.finish_parallel();
         }
         self.search(query, collector)
@@ -659,7 +715,7 @@ where
         if !live_docs.get((doc - reader.doc_base()) as usize)? {
             Ok(Explanation::new(
                 false,
-                0.0f32,
+                0.0f64,
                 format!("Document {} if deleted", doc),
                 vec![],
             ))
@@ -771,6 +827,20 @@ where
     }
 }
 
+impl<C, R, IR, SP> Drop for DefaultIndexSearcher<C, R, IR, SP>
+where
+    C: Codec,
+    R: IndexReader<Codec = C> + ?Sized,
+    IR: Deref<Target = R>,
+    SP: SimilarityProducer<C>,
+{
+    fn drop(&mut self) {
+        if let Some((sender, _)) = &self.channel {
+            let _ = sender.send(0);
+        }
+    }
+}
+
 struct TotalHitCountCollector {
     total_hits: i32,
     channel: Option<(Sender<i32>, Receiver<i32>)>,
@@ -835,9 +905,8 @@ impl Collector for TotalHitCountCollector {
         false
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) -> Result<()> {
+    fn collect<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) {
         self.total_hits += 1;
-        Ok(())
     }
 }
 
@@ -851,9 +920,8 @@ impl Collector for TotalHitsCountLeafCollector {
         false
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) -> Result<()> {
+    fn collect<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) {
         self.count += 1;
-        Ok(())
     }
 }
 
@@ -874,10 +942,274 @@ mod tests {
     use super::*;
     use core::codec::tests::TestCodec;
     use core::index::tests::*;
+    use core::search::cache::AlwaysCacheQueryCachingPolicy;
     use core::search::collector::*;
     use core::search::query::TermQuery;
     use core::search::tests::*;
     use core::util::DocId;
+    use error::{Error, ErrorKind, Result};
+
+    pub struct MockDefaultIndexSearcher<
+        C: Codec,
+        R: IndexReader<Codec = C> + ?Sized,
+        IR: Deref<Target = R>,
+        // SP: SimilarityProducer<C>,
+    > {
+        reader: IR,
+        // thread_pool: Option<Arc<ThreadPool<DefaultContext>>>,
+        // used for concurrent search - each slice holds a set of LeafReader's ord that
+        // executed within one thread.
+        // leaf_ord_slices: Vec<Vec<usize>>,
+        query_cache: Arc<dyn QueryCache<C>>,
+        cache_policy: Arc<dyn QueryCachingPolicy<C>>,
+
+        // sim_producer: SP,
+        // collection_statistics: HashMap<String, CollectionStatistics>,
+        channel: Option<(Sender<i32>, Receiver<i32>)>,
+    }
+
+    impl<C: Codec, R: IndexReader<Codec = C> + ?Sized, IR: Deref<Target = R>>
+        MockDefaultIndexSearcher<C, R, IR>
+    {
+        pub fn new(reader: IR) -> MockDefaultIndexSearcher<C, R, IR> {
+            Self::with_similarity(reader)
+        }
+    }
+
+    impl<C, R, IR> MockDefaultIndexSearcher<C, R, IR>
+    where
+        C: Codec,
+        R: IndexReader<Codec = C> + ?Sized,
+        IR: Deref<Target = R>,
+        // SP: SimilarityProducer<C>,
+    {
+        pub fn with_similarity(reader: IR) -> MockDefaultIndexSearcher<C, R, IR> {
+            let mut leaves = reader.leaves();
+            leaves.sort_by(|l1, l2| l2.reader.max_doc().cmp(&l1.reader.max_doc()));
+
+            let mut collection_statistics: HashMap<String, CollectionStatistics> = HashMap::new();
+
+            for leaf_reader in leaves.iter() {
+                for (field_name, field_info) in &leaf_reader.reader.field_infos().by_name {
+                    // use top-max-doc segment instead.
+                    if field_info.index_options == IndexOptions::Null
+                        || collection_statistics.contains_key(field_name)
+                    {
+                        continue;
+                    }
+
+                    let mut doc_count = 0i32;
+                    let mut sum_doc_freq = 0i64;
+                    let mut sum_total_term_freq = 0i64;
+
+                    if let Ok(Some(terms)) = leaf_reader.reader.terms(field_name) {
+                        if let Ok(dc) = terms.doc_count() {
+                            doc_count = dc;
+                        }
+                        if let Ok(s) = terms.sum_doc_freq() {
+                            sum_doc_freq = s;
+                        }
+                        if let Ok(s) = terms.sum_total_term_freq() {
+                            sum_total_term_freq = s;
+                        }
+                    }
+                    let field_stat = CollectionStatistics::new(
+                        field_name.clone(),
+                        leaf_reader.doc_base(),
+                        reader.max_doc() as i64,
+                        doc_count as i64,
+                        sum_total_term_freq,
+                        sum_doc_freq,
+                    );
+
+                    collection_statistics.insert(field_name.clone(), field_stat);
+                }
+            }
+
+            MockDefaultIndexSearcher {
+                reader,
+                // sim_producer,
+                query_cache: Arc::new(LRUQueryCache::new(1000)),
+                cache_policy: Arc::new(UsageTrackingQueryCachingPolicy::default()),
+                // collection_statistics,
+                // thread_pool: None,
+                // leaf_ord_slices: vec![],
+                channel: None,
+            }
+        }
+
+        pub fn set_query_cache_policy(&mut self, cache_policy: Arc<dyn QueryCachingPolicy<C>>) {
+            self.cache_policy = cache_policy;
+        }
+
+        fn do_search<S: Scorer + ?Sized, T: Collector, B: Bits + ?Sized>(
+            scorer: &mut S,
+            collector: &mut T,
+            live_docs: &B,
+        ) -> Result<()> {
+            let mut bulk_scorer = BulkScorer::new(scorer);
+            match bulk_scorer.score(collector, Some(live_docs), 0, NO_MORE_DOCS) {
+                Err(Error(ErrorKind::Collector(collector::ErrorKind::CollectionTerminated), _)) => {
+                    // Collection was terminated prematurely
+                    Ok(())
+                }
+                Err(Error(
+                    ErrorKind::Collector(collector::ErrorKind::LeafCollectionTerminated),
+                    _,
+                ))
+                | Ok(_) => {
+                    // Leaf collection was terminated prematurely,
+                    // continue with the following leaf
+                    Ok(())
+                }
+                Err(e) => {
+                    // something goes wrong, stop search and return error!
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    impl<C, R, IR> IndexSearcher<C> for MockDefaultIndexSearcher<C, R, IR>
+    where
+        C: Codec,
+        R: IndexReader<Codec = C> + ?Sized,
+        IR: Deref<Target = R>,
+        // SP: SimilarityProducer<C>,
+    {
+        type Reader = R;
+        #[inline]
+        fn reader(&self) -> &R {
+            &*self.reader
+        }
+
+        /// Lower-level search API.
+        fn search<S>(&self, query: &dyn Query<C>, collector: &mut S) -> Result<()>
+        where
+            S: SearchCollector,
+        {
+            let weight = self.create_weight(query, collector.needs_scores())?;
+
+            for reader in self.reader.leaves() {
+                if let Some(mut scorer) = weight.create_scorer(&reader)? {
+                    // some in running segment maybe wrong, just skip it!
+                    // TODO maybe we should matching more specific error type
+                    if let Err(e) = collector.set_next_reader(&reader) {
+                        error!(
+                            "set next reader for leaf {} failed!, {:?}",
+                            reader.reader.name(),
+                            e
+                        );
+                        continue;
+                    }
+                    let live_docs = reader.reader.live_docs();
+
+                    match Self::do_search(&mut *scorer, collector, live_docs.as_ref()) {
+                        Ok(()) => {}
+                        Err(Error(
+                            ErrorKind::Collector(collector::ErrorKind::CollectionTimeout),
+                            _,
+                        )) => {
+                            // Collection timeout, we must terminate the search
+                            break;
+                        }
+                        Err(e) => {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+
+            Ok(())
+        }
+
+        fn search_parallel<S>(&self, _query: &dyn Query<C>, _collector: &mut S) -> Result<()>
+        where
+            S: SearchCollector,
+        {
+            unimplemented!()
+        }
+
+        fn count(&self, _query: &dyn Query<C>) -> Result<i32> {
+            unimplemented!()
+        }
+
+        fn explain(&self, _query: &dyn Query<C>, _doc: DocId) -> Result<Explanation> {
+            unimplemented!()
+        }
+    }
+
+    impl<C, R, IR> SearchPlanBuilder<C> for MockDefaultIndexSearcher<C, R, IR>
+    where
+        C: Codec,
+        R: IndexReader<Codec = C> + ?Sized,
+        IR: Deref<Target = R>,
+        // SP: SimilarityProducer<C>,
+    {
+        fn num_docs(&self) -> i32 {
+            self.reader.num_docs()
+        }
+
+        fn max_doc(&self) -> i32 {
+            self.reader.max_doc()
+        }
+
+        /// Creates a {@link Weight} for the given query, potentially adding caching
+        /// if possible and configured.
+        fn create_weight(
+            &self,
+            query: &dyn Query<C>,
+            needs_scores: bool,
+        ) -> Result<Box<dyn Weight<C>>> {
+            let mut weight = query.create_weight(self, needs_scores)?;
+            // currently not to use query_cache.
+            if !needs_scores {
+                weight = self
+                    .query_cache
+                    .do_cache(weight, Arc::clone(&self.cache_policy));
+            }
+            Ok(weight)
+        }
+
+        /// Creates a normalized weight for a top-level `Query`.
+        /// The query is rewritten by this method and `Query#createWeight` called,
+        /// afterwards the `Weight` is normalized. The returned `Weight`
+        /// can then directly be used to get a `Scorer`.
+        fn create_normalized_weight(
+            &self,
+            _query: &dyn Query<C>,
+            _needs_scores: bool,
+        ) -> Result<Box<dyn Weight<C>>> {
+            unimplemented!()
+        }
+
+        fn similarity(&self, _field: &str, _needs_scores: bool) -> Box<dyn Similarity<C>> {
+            unimplemented!()
+        }
+
+        fn term_statistics(&self, _term: &Term) -> Result<TermStatistics> {
+            unimplemented!()
+        }
+
+        fn collections_statistics(&self, _field: &str) -> Option<&CollectionStatistics> {
+            // self.collection_statistics.get(field)
+            unimplemented!()
+        }
+    }
+
+    impl<C, R, IR> Drop for MockDefaultIndexSearcher<C, R, IR>
+    where
+        C: Codec,
+        R: IndexReader<Codec = C> + ?Sized,
+        IR: Deref<Target = R>,
+        // SP: SimilarityProducer<C>,
+    {
+        fn drop(&mut self) {
+            if let Some((sender, _)) = &self.channel {
+                let _ = sender.send(0);
+            }
+        }
+    }
 
     struct MockQuery {
         docs: Vec<DocId>,
@@ -933,7 +1265,7 @@ mod tests {
                     ChainedCollector::new(&mut early_terminating_collector, &mut top_collector);
                 let query = MockQuery::new(vec![1, 5, 3, 4, 2]);
                 {
-                    let searcher = DefaultIndexSearcher::new(index_reader, None);
+                    let searcher = DefaultIndexSearcher::new(index_reader);
                     searcher.search(&query, &mut chained_collector).unwrap();
                 }
             }
@@ -946,8 +1278,150 @@ mod tests {
 
         let score_docs = top_docs.score_docs();
         assert_eq!(score_docs.len(), 3);
-        assert!((score_docs[0].score() - 5f32) < ::std::f32::EPSILON);
-        assert!((score_docs[1].score() - 5f32) < ::std::f32::EPSILON);
-        assert!((score_docs[2].score() - 5f32) < ::std::f32::EPSILON);
+        assert!((score_docs[0].score() - 5f64) < ::std::f64::EPSILON);
+        assert!((score_docs[1].score() - 5f64) < ::std::f64::EPSILON);
+        assert!((score_docs[2].score() - 5f64) < ::std::f64::EPSILON);
+    }
+
+    #[test]
+    fn test_searcher_parallel_with_mock() {
+        let leaf_reader1 = MockLeafReader::new(0);
+        let leaf_reader2 = MockLeafReader::new(10);
+        let leaf_reader3 = MockLeafReader::new(20);
+        let leaf_reader4 = MockLeafReader::new(30);
+        let index_reader: Arc<dyn IndexReader<Codec = TestCodec>> =
+            Arc::new(MockIndexReader::new(vec![
+                leaf_reader1,
+                leaf_reader2,
+                leaf_reader3,
+                leaf_reader4,
+            ]));
+
+        let mut searcher = DefaultIndexSearcher::new(index_reader);
+        searcher.with_thread_pool(2);
+
+        {
+            let query = MockQuery::new(vec![1, 5, 3, 4, 2]);
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search_parallel(&query, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 20);
+        }
+    }
+
+    #[test]
+    fn test_lru_cache_always_cache() {
+        let leaf_reader1 = MockLeafReader::new(10001);
+        let leaf_reader2 = MockLeafReader::new(20002);
+        let leaf_reader3 = MockLeafReader::new(30003);
+        let index_reader: Arc<dyn IndexReader<Codec = TestCodec>> =
+            Arc::new(MockIndexReader::new(vec![
+                leaf_reader1,
+                leaf_reader2,
+                leaf_reader3,
+            ]));
+
+        let mut searcher = MockDefaultIndexSearcher::new(index_reader);
+        searcher.set_query_cache_policy(Arc::new(AlwaysCacheQueryCachingPolicy::default()));
+        {
+            let mut docs_1 = vec![0i32; 4097];
+            for i in 0..docs_1.len() {
+                docs_1[i] = i as i32;
+            }
+            let query_1 = MockQuery::new(docs_1);
+
+            let mut docs_2 = vec![0i32; 5000];
+            for i in 0..docs_2.len() {
+                docs_2[i] = i as i32;
+            }
+            let query_2 = MockQuery::new(docs_2);
+
+            let mut docs_3 = vec![0i32; 100];
+            for i in 0..docs_3.len() {
+                docs_3[i] = i as i32;
+            }
+            let query_3 = MockQuery::new(docs_3);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_1, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 12291);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_2, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 15000);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_3, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 300);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_1, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 12291);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_2, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 15000);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_3, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 300);
+        }
+    }
+
+    #[test]
+    fn test_lru_cache_tracking() {
+        let leaf_reader1 = MockLeafReader::new(10001);
+        let leaf_reader2 = MockLeafReader::new(20002);
+        let leaf_reader3 = MockLeafReader::new(30003);
+        let index_reader: Arc<dyn IndexReader<Codec = TestCodec>> =
+            Arc::new(MockIndexReader::new(vec![
+                leaf_reader1,
+                leaf_reader2,
+                leaf_reader3,
+            ]));
+
+        let searcher = MockDefaultIndexSearcher::new(index_reader);
+        {
+            let mut docs_1 = vec![0i32; 4097];
+            for i in 0..docs_1.len() {
+                docs_1[i] = i as i32;
+            }
+            let query_1 = MockQuery::new(docs_1);
+
+            let mut docs_2 = vec![0i32; 5000];
+            for i in 0..docs_2.len() {
+                docs_2[i] = i as i32;
+            }
+            let query_2 = MockQuery::new(docs_2);
+
+            let mut docs_3 = vec![0i32; 100];
+            for i in 0..docs_3.len() {
+                docs_3[i] = i as i32;
+            }
+            let query_3 = MockQuery::new(docs_3);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_1, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 12291);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_2, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 15000);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_3, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 300);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_1, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 12291);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_2, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 15000);
+
+            let mut collector = TotalHitCountCollector::new();
+            searcher.search(&query_3, &mut collector).unwrap();
+            assert_eq!(collector.total_hits(), 300);
+        }
     }
 }

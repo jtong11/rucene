@@ -13,12 +13,11 @@
 
 use core::codec::Codec;
 use core::index::reader::LeafReaderContext;
-use core::search::collector;
 use core::search::collector::{Collector, ParallelLeafCollector, SearchCollector};
 use core::search::scorer::Scorer;
 use core::util::external::Volatile;
 use core::util::DocId;
-use error::{ErrorKind, Result};
+use error::Result;
 use std::sync::Arc;
 
 pub struct EarlyTerminatingSortingCollector {
@@ -31,10 +30,8 @@ impl EarlyTerminatingSortingCollector {
     pub fn new(num_docs_to_collect_per_reader: usize) -> EarlyTerminatingSortingCollector {
         assert!(
             num_docs_to_collect_per_reader > 0,
-            format!(
-                "num_docs_to_collect_per_reader must always be > 0, got {}",
-                num_docs_to_collect_per_reader
-            )
+            "num_docs_to_collect_per_reader must always be > 0, got {}",
+            num_docs_to_collect_per_reader
         );
 
         EarlyTerminatingSortingCollector {
@@ -78,16 +75,23 @@ impl Collector for EarlyTerminatingSortingCollector {
         false
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, _doc: DocId, _scorer: &mut S) -> Result<()> {
+    fn collect<S: Scorer + ?Sized>(&mut self, _doc: DocId, _scorer: &mut S) {
         self.num_docs_collected_per_reader += 1;
 
         if self.num_docs_collected_per_reader > self.num_docs_to_collect_per_reader {
             self.early_terminated.write(true);
-            bail!(ErrorKind::Collector(
-                collector::ErrorKind::LeafCollectionTerminated,
-            ))
         }
-        Ok(())
+    }
+
+    fn collect_terminate<S: Scorer + ?Sized>(&mut self, _doc: DocId, _scorer: &mut S) -> bool {
+        self.num_docs_collected_per_reader += 1;
+
+        if self.num_docs_collected_per_reader > self.num_docs_to_collect_per_reader {
+            self.early_terminated.write(true);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -139,15 +143,22 @@ impl Collector for EarlyTerminatingLeafCollector {
         false
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) -> Result<()> {
+    fn collect<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) {
         self.num_docs_collected += 1;
 
         if self.num_docs_collected > self.num_docs_to_collect {
             self.early_terminated.write(true);
-            bail!(ErrorKind::Collector(
-                collector::ErrorKind::LeafCollectionTerminated,
-            ))
         }
-        Ok(())
+    }
+
+    fn collect_terminate<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) -> bool {
+        self.num_docs_collected += 1;
+
+        if self.num_docs_collected > self.num_docs_to_collect {
+            self.early_terminated.write(true);
+            true
+        } else {
+            false
+        }
     }
 }

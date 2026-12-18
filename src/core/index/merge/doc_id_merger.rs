@@ -18,7 +18,7 @@ use core::util::DocId;
 use error::Result;
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::binary_heap::BinaryHeap;
 use std::sync::Arc;
 
 /// Utility trait to help merging documents from sub-readers according to either simple
@@ -77,7 +77,7 @@ impl DocIdMergerSubBase {
 
 /// Represents one sub-reader being merged
 pub trait DocIdMergerSub {
-    fn next_doc(&mut self) -> Result<DocId>;
+    fn next_doc(&mut self) -> DocId;
 
     fn base(&self) -> &DocIdMergerSubBase;
 
@@ -176,7 +176,7 @@ impl<T: DocIdMergerSub> DocIdMerger for SequentialDocIdMerger<T> {
         } else {
             loop {
                 let idx = self.current_index;
-                let doc_id = self.subs[idx].next_doc()?;
+                let doc_id = self.subs[idx].next_doc();
                 if doc_id == NO_MORE_DOCS {
                     if self.next_index == self.subs.len() {
                         self.current_index = self.subs.len();
@@ -230,7 +230,7 @@ impl<T: DocIdMergerSub> DocIdMerger for SortedDocIdMerger<T> {
             } else {
                 let mut mapped_doc_id;
                 loop {
-                    let doc_id = sub.next_doc()?;
+                    let doc_id = sub.next_doc();
                     if doc_id == NO_MORE_DOCS {
                         mapped_doc_id = NO_MORE_DOCS;
                         break;
@@ -259,23 +259,35 @@ impl<T: DocIdMergerSub> DocIdMerger for SortedDocIdMerger<T> {
         }
 
         loop {
-            let doc_id = self.queue.peek_mut().unwrap().sub().next_doc()?;
+            let doc_id = self.queue.peek_mut().unwrap().sub_mut().next_doc();
             if doc_id == NO_MORE_DOCS {
                 self.queue.pop();
                 break;
             }
-            let top = self.queue.peek_mut().unwrap();
-            let mapped_doc_id = top.sub().base().doc_map.get(doc_id)?;
+
+            let mapped_doc_id = self
+                .queue
+                .peek()
+                .unwrap()
+                .sub()
+                .base()
+                .doc_map
+                .get(doc_id)?;
             if mapped_doc_id == -1 {
                 // doc was deleted
                 continue;
             } else {
-                top.sub().base_mut().mapped_doc_id = mapped_doc_id;
+                self.queue
+                    .peek_mut()
+                    .unwrap()
+                    .sub_mut()
+                    .base_mut()
+                    .mapped_doc_id = mapped_doc_id;
                 break;
             }
         }
 
-        // unsafe action, becase we can't call self.queue.peek_mut() to
+        // unsafe action, because we can't call self.queue.peek_mut() to
         // treat PeekMut<T> as &mut T
         // the caller will promise the mut action won't have effect on T's orders
         if let Some(sub) = self.queue.peek() {
@@ -295,8 +307,11 @@ impl<T: DocIdMergerSub> DocIdMergerSubRef<T> {
         DocIdMergerSubRef { sub }
     }
 
-    #[allow(clippy::mut_from_ref)]
     fn sub(&self) -> &mut T {
+        unsafe { &mut *self.sub }
+    }
+
+    fn sub_mut(&mut self) -> &mut T {
         unsafe { &mut *self.sub }
     }
 }
@@ -324,5 +339,51 @@ impl<T: DocIdMergerSub> Ord for DocIdMergerSubRef<T> {
 impl<T: DocIdMergerSub> PartialOrd for DocIdMergerSubRef<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+mod tests {
+    use std::cmp::Ordering;
+
+    struct TestDocIdMerger {
+        mapped_doc_id: i32,
+    }
+
+    impl Eq for TestDocIdMerger {}
+
+    impl PartialEq for TestDocIdMerger {
+        fn eq(&self, other: &Self) -> bool {
+            self.mapped_doc_id == other.mapped_doc_id
+        }
+    }
+
+    impl Ord for TestDocIdMerger {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.mapped_doc_id.cmp(&other.mapped_doc_id).reverse()
+        }
+    }
+
+    impl PartialOrd for TestDocIdMerger {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    #[test]
+    fn test_peek_mut_drop() {
+        let mut heap = std::collections::binary_heap::BinaryHeap::new();
+        assert!(heap.peek_mut().is_none());
+
+        heap.push(TestDocIdMerger { mapped_doc_id: -1 });
+        heap.push(TestDocIdMerger { mapped_doc_id: 29 });
+        heap.push(TestDocIdMerger { mapped_doc_id: 129 });
+
+        assert_eq!(heap.peek().unwrap().mapped_doc_id, -1);
+
+        {
+            let mut val = heap.peek_mut().unwrap();
+            val.mapped_doc_id = 4528;
+        }
+        assert_eq!(heap.peek().unwrap().mapped_doc_id, 29);
     }
 }

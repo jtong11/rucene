@@ -1,0 +1,29 @@
+version: 2.0
+base_image: bionic
+components:
+  rust: 20210308
+
+deps:
+  - ca-certificates
+
+build:
+  - apt-get update
+  - apt-get install --only-upgrade -y --force-yes ca-certificates
+  - git config --global http.postBuffer 524288000
+  - ./scripts/build.sh
+
+post_build:
+  scripts:
+    - ./scripts/build_server.sh
+
+test:
+  unittest:
+    - RUSTUP_DIST_SERVER=https://rsproxy.cn cargo test
+
+artifacts:
+  targets:
+    - docker
+
+cache:
+  directories:
+    - /root/.cargo

@@ -194,7 +194,7 @@ pub struct IndexWriter<
     MS: MergeScheduler,
     MP: MergePolicy,
 > {
-    writer: Arc<IndexWriterInner<D, C, MS, MP>>,
+    pub writer: Arc<IndexWriterInner<D, C, MS, MP>>,
 }
 
 impl<D, C, MS, MP> Clone for IndexWriter<D, C, MS, MP>
@@ -521,6 +521,10 @@ where
         IndexWriterInner::update_numeric_doc_value(self, term, field, value)
     }
 
+    pub fn add_indexes(&self, dirs: Vec<Arc<D>>, trigger_merge: bool) -> Result<u64> {
+        IndexWriterInner::add_indexes(self, dirs, trigger_merge)
+    }
+
     /// Forces merge policy to merge segments until there are
     /// max_num_segments. The actual merges to be
     /// executed are determined by the `MergePolicy`.
@@ -647,6 +651,10 @@ where
 
     pub fn explicit_merge(&self) -> Result<()> {
         IndexWriterInner::maybe_merge(self, MergerTrigger::Explicit, None)
+    }
+
+    pub fn num_segments(&self) -> u32 {
+        self.writer.num_segments()
     }
 }
 
@@ -813,7 +821,7 @@ pub struct IndexWriterInner<
     // with the reason that we had to close IndexWriter
     tragedy: Option<Error>,
 
-    segment_infos: SegmentInfos<D, C>,
+    pub segment_infos: SegmentInfos<D, C>,
     segment_infos_lock: Mutex<()>,
     change_count: AtomicU64,
     last_commit_change_count: AtomicU64,
@@ -1061,7 +1069,6 @@ where
         })
     }
 
-    #[allow(clippy::mut_from_ref)]
     unsafe fn writer_mut(&self, _l: &MutexGuard<()>) -> &mut IndexWriterInner<D, C, MS, MP> {
         let writer =
             self as *const IndexWriterInner<D, C, MS, MP> as *mut IndexWriterInner<D, C, MS, MP>;
@@ -1170,9 +1177,11 @@ where
             // reader; in theory we could instead do similar retry logic,
             // just like we do when loading segments_N
             let l = index_writer.writer.lock.lock()?;
-            *any_changes |= index_writer
-                .writer
-                .maybe_apply_deletes(apply_all_deletes, &l)?;
+            *any_changes |= index_writer.writer.maybe_apply_deletes(
+                apply_all_deletes,
+                apply_all_deletes,
+                &l,
+            )?;
             if write_all_deletes {
                 // Must move the deletes to disk:
                 index_writer
@@ -1458,7 +1467,7 @@ where
         {
             let lock = Arc::clone(&self.lock);
             let l = lock.lock()?;
-            let _ = self.abort_merges(l)?;
+            drop(self.abort_merges(l)?);
         }
         self.rate_limiters = Arc::new(ThreadLocal::new());
         debug!("IW - rollback: done finish merges");
@@ -1630,7 +1639,7 @@ where
         let res = Self::purge(index_writer, force_purge);
         let _any_changes = {
             let l = index_writer.writer.lock.lock()?;
-            index_writer.writer.apply_all_deletes_and_update(&l)?
+            index_writer.writer.apply_all_deletes_and_update(&l, true)?
         };
         index_writer
             .writer
@@ -1824,7 +1833,7 @@ where
 
         let lock = Arc::clone(&self.lock);
         let gl = lock.lock()?;
-        self.maybe_apply_deletes(true, &gl)?;
+        self.maybe_apply_deletes(true, true, &gl)?;
         self.reader_pool.commit(&self.segment_infos)?;
         if self.change_count() != self.last_commit_change_count.load(Ordering::Acquire) {
             // There are changes to commit, so we will write a new segments_N in startCommit.
@@ -2104,14 +2113,18 @@ where
 
         // We can be called during close, when closing==true, so we must pass false to ensureOpen:
         index_writer.writer.ensure_open(false)?;
-        if Self::do_flush(index_writer, apply_all_deletes)? && trigger_merge {
+        if Self::do_flush(index_writer, apply_all_deletes, apply_all_deletes)? && trigger_merge {
             Self::maybe_merge(index_writer, MergerTrigger::Explicit, None)?;
         }
         Ok(())
     }
 
     /// Returns true a segment was flushed or deletes were applied.
-    fn do_flush(index_writer: &IndexWriter<D, C, MS, MP>, apply_deletes: bool) -> Result<bool> {
+    fn do_flush(
+        index_writer: &IndexWriter<D, C, MS, MP>,
+        apply_deletes: bool,
+        write_deletes: bool,
+    ) -> Result<bool> {
         if let Some(ref tragedy) = index_writer.writer.tragedy {
             bail!(IllegalState(format!(
                 "this writer hit an unrecoverable error; cannot flush: {:?}",
@@ -2154,17 +2167,25 @@ where
 
         {
             let l = index_writer.writer.lock.lock()?;
-            any_changes |= index_writer.writer.maybe_apply_deletes(apply_deletes, &l)?;
+            any_changes |=
+                index_writer
+                    .writer
+                    .maybe_apply_deletes(apply_deletes, write_deletes, &l)?;
             index_writer.writer.do_after_flush();
         }
         Ok(any_changes)
     }
 
     // the lock guard is refer to `self.lock`
-    fn maybe_apply_deletes(&self, apply_all_deletes: bool, l: &MutexGuard<()>) -> Result<bool> {
+    fn maybe_apply_deletes(
+        &self,
+        apply_all_deletes: bool,
+        need_write: bool,
+        l: &MutexGuard<()>,
+    ) -> Result<bool> {
         if apply_all_deletes {
             debug!("IW - apply all deletes during flush");
-            return self.apply_all_deletes_and_update(l);
+            return self.apply_all_deletes_and_update(l, need_write);
         }
         debug!(
             "IW - don't apply deletes now del_term_count={}",
@@ -2173,7 +2194,7 @@ where
         Ok(false)
     }
 
-    fn apply_all_deletes_and_update(&self, l: &MutexGuard<()>) -> Result<bool> {
+    fn apply_all_deletes_and_update(&self, l: &MutexGuard<()>, need_write: bool) -> Result<bool> {
         self.flush_deletes_count.fetch_add(1, Ordering::AcqRel);
 
         debug!(
@@ -2183,9 +2204,11 @@ where
 
         let writer_mut = unsafe { self.writer_mut(l) };
 
-        let result = self
-            .buffered_updates_stream
-            .apply_deletes_and_updates(&self.reader_pool, &self.segment_infos.segments)?;
+        let result = self.buffered_updates_stream.apply_deletes_and_updates(
+            &self.reader_pool,
+            &self.segment_infos.segments,
+            need_write,
+        )?;
         if result.any_deletes {
             writer_mut.check_point(l)?;
         }
@@ -2375,6 +2398,11 @@ where
         format!("_{}", to_base36(count as u64))
     }
 
+    pub fn num_segments(&self) -> u32 {
+        let _l = self.segment_infos_lock.lock().unwrap();
+        self.segment_infos.len() as u32
+    }
+
     /// NOTE: this method creates a compound file for all files returned by
     /// info.files(). While, generally, this may include separate norms and
     /// deletion files, this SegmentInfo must not reference such files when this
@@ -2467,18 +2495,22 @@ where
             // Now mark all pending & running merges for forced merge:
             for merge in &mut writer_mut.pending_merges {
                 merge.max_num_segments.set(Some(max_num_segments));
-                writer_mut
-                    .segments_to_merge
-                    .insert(Arc::clone(merge.info.as_ref().unwrap()), true);
+                if merge.info.is_some() {
+                    writer_mut
+                        .segments_to_merge
+                        .insert(Arc::clone(merge.info.as_ref().unwrap()), true);
+                }
             }
             let new_running_merges = HashMap::with_capacity(writer_mut.running_merges.len());
             let mut running_merges =
                 mem::replace(&mut writer_mut.running_merges, new_running_merges);
             for (_, merge) in running_merges.drain() {
                 merge.max_num_segments.set(Some(max_num_segments));
-                writer_mut
-                    .segments_to_merge
-                    .insert(Arc::clone(merge.info.as_ref().unwrap()), true);
+                if merge.info.is_some() {
+                    writer_mut
+                        .segments_to_merge
+                        .insert(Arc::clone(merge.info.as_ref().unwrap()), true);
+                }
                 writer_mut.running_merges.insert(merge.id, merge);
             }
         }
@@ -2722,6 +2754,16 @@ where
     fn merge(index_writer: &IndexWriter<D, C, MS, MP>, merge: &mut OneMerge<D, C>) -> Result<()> {
         if let Err(e) = Self::do_merge(index_writer, merge) {
             index_writer.writer.tragic_event(e, "merge", None)?;
+        } else {
+            if let Some(si) = &merge.info {
+                let target = &si.info.name;
+                let sources: Vec<&str> = merge
+                    .segments
+                    .iter()
+                    .map(|si| si.info.name.as_str())
+                    .collect();
+                info!("one_merge {:?} -> [{:?}] done.", sources, target);
+            }
         }
 
         Ok(())
@@ -2828,9 +2870,11 @@ where
             merge.segments.len()
         );
         // Lock order: IW - BD
-        let result = self
-            .buffered_updates_stream
-            .apply_deletes_and_updates(&self.reader_pool, &merge.segments)?;
+        let result = self.buffered_updates_stream.apply_deletes_and_updates(
+            &self.reader_pool,
+            &merge.segments,
+            true,
+        )?;
 
         if result.any_deletes {
             self.check_point(&l)?;
@@ -2846,9 +2890,12 @@ where
                 self.segment_infos.remove(info);
                 self.pending_num_docs
                     .fetch_sub(info.info.max_doc as i64, Ordering::AcqRel);
-                if merge.segments.contains(info) {
-                    self.merging_segments.remove(&info.info.name);
-                    merge.segments.remove_item(info);
+                for i in 0..merge.segments.len() {
+                    if merge.segments[i].info.name == info.info.name {
+                        self.merging_segments.remove(&info.info.name);
+                        merge.segments.remove(i);
+                        break;
+                    }
                 }
                 self.reader_pool.drop(info.as_ref())?;
             }
@@ -2995,7 +3042,7 @@ where
         }
         merger
             .merge_state
-            .segment_info()
+            .segment_info_mut()
             .set_files(&dir_wrapper.create_files())?;
 
         if !merger.should_merge() {
@@ -3673,6 +3720,214 @@ where
             "this writer hit an unrecoverable error; {:?}",
             &self.tragedy
         )))
+    }
+
+    pub fn add_indexes(
+        index_writer: &IndexWriter<D, C, MS, MP>,
+        dirs: Vec<Arc<D>>,
+        trigger_merge: bool,
+    ) -> Result<u64> {
+        index_writer.writer.ensure_open(true)?;
+        index_writer.writer.no_dup_dirs(&dirs)?;
+        Self::do_flush(index_writer, true, true)?;
+
+        let mut infos = vec![];
+        let mut commits: Vec<SegmentInfos<D, C>> = Vec::with_capacity(dirs.len());
+        let mut total_max_doc = 0;
+        for dir in &dirs {
+            if let Ok(sis) = SegmentInfos::read_latest_commit(dir) {
+                total_max_doc += sis.total_max_doc();
+                commits.push(sis);
+            } else {
+                warn!("Invaid index directory: {}, skip", dir);
+            }
+        }
+
+        for sis in &commits {
+            for info in &sis.segments {
+                if index_writer.writer.config.index_sort.is_some()
+                    && info.info.index_sort.is_some()
+                    && index_writer
+                        .writer
+                        .config
+                        .index_sort
+                        .ne(&info.info.index_sort)
+                {
+                    bail!(IllegalArgument(format!(
+                        "cannot change index sort from {:?} to {:?}",
+                        info.info.index_sort, index_writer.writer.config.index_sort
+                    )));
+                }
+                let new_seg_name = index_writer.writer.new_segment_name();
+                info!(
+                    "add_indexes: old_name@{}=>new_name@{}",
+                    info.info.name, new_seg_name
+                );
+                let context = IOContext::Flush(FlushInfo::new(info.info.max_doc() as u32));
+                let fis = read_field_infos(info)?;
+                for (_, fi) in &fis.by_name {
+                    index_writer.writer.global_field_numbers.add_or_get(
+                        fi.name.as_str(),
+                        fi.number,
+                        fi.doc_values_type,
+                        fi.point_dimension_count,
+                        fi.point_num_bytes,
+                    )?;
+                }
+                infos.push(
+                    index_writer
+                        .writer
+                        .copy_segment_as_is(info, new_seg_name, context)?,
+                );
+            }
+        }
+
+        let seq_no;
+        {
+            // update index meta
+            let lock = index_writer.writer.lock.lock()?;
+            let mut_writer = unsafe { index_writer.writer.writer_mut(&lock) };
+            let pending_num = mut_writer
+                .pending_num_docs
+                .fetch_add(total_max_doc as i64, Ordering::AcqRel)
+                as i32;
+            if total_max_doc + pending_num > INDEX_MAX_DOCS {
+                mut_writer
+                    .pending_num_docs
+                    .fetch_sub(total_max_doc as i64, Ordering::AcqRel);
+                bail!(IllegalState(format!(
+                    "too many docs now={}, max={}",
+                    pending_num, total_max_doc
+                )));
+            }
+            seq_no = index_writer
+                .writer
+                .doc_writer
+                .delete_queue
+                .next_seq_no
+                .fetch_add(1, Ordering::AcqRel);
+            let segment_infos = unsafe {
+                &mut *(&index_writer.writer.segment_infos as *const SegmentInfos<D, C>
+                    as *mut SegmentInfos<D, C>)
+            };
+            for info in infos {
+                segment_infos.add(Arc::new(info));
+            }
+            mut_writer.check_point(&lock)?;
+        }
+        if trigger_merge {
+            // Self::do_flush(index_writer, true, true)?;
+            let _ = index_writer.writer.write_field_updates();
+            let _ = index_writer.explicit_merge();
+        }
+        Ok(seq_no)
+    }
+
+    fn copy_segment_as_is(
+        &self,
+        info: &Arc<SegmentCommitInfo<D, C>>,
+        seg_name: String,
+        context: IOContext,
+    ) -> Result<SegmentCommitInfo<D, C>> {
+        let mut new_info = SegmentInfo::new(
+            info.info.version,
+            seg_name.as_str(),
+            info.info.max_doc(),
+            self.directory_orig.clone(),
+            info.info.is_compound_file(),
+            Some(info.info.codec().clone()),
+            info.info.diagnostics.clone(),
+            info.info.id,
+            info.info.attributes.clone(),
+            info.info.index_sort.clone(),
+        )?;
+        new_info.set_files(&info.files())?;
+        // copy all files
+        let mut copied_files = HashSet::new();
+        for file in &info.files() {
+            let new_file_name = new_info.named_for_this_segment(file);
+            if let Err(e) = self.directory.copy_from(
+                info.info.directory.clone(),
+                file,
+                &new_file_name,
+                &context,
+            ) {
+                self.delete_new_files(&copied_files)?;
+                bail!(IllegalState(format!(
+                    "copy {} to {} failed. err={:?}",
+                    file, new_file_name, e
+                )));
+            }
+            copied_files.insert(new_file_name);
+        }
+        info!("add_indexes: add new segments->[{:?}]", copied_files);
+        // set dv updates files, when dv update
+        let mut dv_updates_files = HashMap::with_capacity(info.dv_updates_files.len());
+        for (gen, files) in &info.dv_updates_files {
+            let mut gen_files = HashSet::with_capacity(files.len());
+            for file in files {
+                let new_file_name = new_info.named_for_this_segment(file);
+                gen_files.insert(new_file_name);
+            }
+            dv_updates_files.insert(*gen, gen_files);
+        }
+        // set field infos files, when dv update
+        let mut field_infos_files = HashSet::with_capacity(info.field_infos_files.len());
+        for file in &info.field_infos_files {
+            let new_file_name = new_info.named_for_this_segment(file);
+            field_infos_files.insert(new_file_name);
+        }
+        let new_info_per_commit = SegmentCommitInfo::new(
+            new_info,
+            info.del_count(),
+            info.del_gen(),
+            info.field_infos_gen(),
+            info.doc_values_gen(),
+            dv_updates_files,
+            field_infos_files,
+        );
+        Ok(new_info_per_commit)
+    }
+
+    fn no_dup_dirs(&self, dirs: &Vec<Arc<D>>) -> Result<()> {
+        let dir_strs: Vec<String> = dirs.iter().map(|d| format!("{}", d)).collect();
+        let orig_dir_str = format!("{}", self.directory_orig);
+        let mut dups = HashSet::new();
+        for d in &dir_strs {
+            if dups.contains(d.as_str()) {
+                bail!(IllegalArgument(format!(
+                    "Directory {} appears more than once",
+                    d
+                )));
+            }
+            if orig_dir_str.as_str().eq(d) {
+                bail!(IllegalArgument(format!(
+                    "Cannot add directory to itself, self={}",
+                    self.directory_orig
+                )))
+            }
+            dups.insert(d.as_str());
+        }
+        Ok(())
+    }
+
+    fn write_field_updates(&self) -> Result<()> {
+        let _l = self.lock.lock();
+        let segments = {
+            let segments = self.segment_infos.segments.clone();
+            for info in &segments {
+                if let Some(rld) = self.reader_pool.get(info) {
+                    rld.create_reader_if_not_exist(&IOContext::READ)?;
+                }
+            }
+            segments
+        };
+        for info in &segments {
+            if let Some(rld) = self.reader_pool.get(info) {
+                rld.inner.lock()?.write_field_updates()?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -4459,6 +4714,7 @@ where
         for fi in builder.by_name.values_mut() {
             let origin = finfos.by_name.get(&fi.name).unwrap();
             fi.set_doc_values_gen(origin.dv_gen);
+            fi.number = origin.number;
             let attributes = origin.attributes.read()?;
             for (key, val) in attributes.iter() {
                 fi.put_attribute(key.clone(), val.clone());
@@ -4668,5 +4924,1259 @@ where
             self.inited_writable_live_docs = true;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::analysis::TokenStream;
+    use core::analysis::WhitespaceTokenizer;
+    use core::codec::doc_values::{BinaryDocValues, SortedDocValues};
+    use core::codec::segment_infos::SegmentInfos;
+    use core::codec::{CodecEnum, Lucene62Codec};
+    use core::doc::{
+        BinaryDocValuesField, Field, FieldType, Fieldable, IndexOptions, NumericDocValuesField,
+        SortedNumericDocValuesField, SortedSetDocValuesField, Term, SORTED_DOC_VALUES_FIELD_TYPE,
+    };
+    use core::index::merge::{ConcurrentMergeScheduler, OneMerge, TieredMergePolicy};
+    use core::index::reader::{IndexReader, StandardDirectoryReader};
+    use core::index::writer::IndexWriterConfig;
+    use core::index::writer::{default_index_writer, IndexWriter, IndexWriterInner, OpenMode};
+    use core::search::collector::TopDocsCollector;
+    use core::search::query::spans::{SpanNearQuery, SpanQueryEnum, SpanTermQuery};
+    use core::search::query::TermQuery;
+    use core::search::sort_field::{
+        SimpleSortField, Sort, SortField, SortFieldType, SortedNumericSortField,
+    };
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir, FSDirectory};
+    use core::util::{int2sortable_bytes, BytesRef, Numeric, VariantValue};
+    use error::Result;
+    use std::io;
+    use std::sync::Arc;
+
+    fn create_doc(i: i32) -> Vec<Box<dyn Fieldable>> {
+        let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+        let mut field = BinaryDocValuesField::new("foo", format!("{}", i).as_bytes());
+        field.field.field_type.index_options = IndexOptions::Docs;
+        fields.push(Box::new(field));
+        fields
+    }
+
+    #[test]
+    fn test_partial_merge() {
+        let dir_name = "/tmp/partial_merge";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        let mut num_docs = 10;
+        while num_docs < 500 {
+            let config = IndexWriterConfig::default();
+            let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+            for i in 0..num_docs {
+                index_writer.add_document(create_doc(i)).unwrap();
+            }
+            index_writer.close().unwrap();
+
+            let sis =
+                SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory).unwrap();
+            let seg_count = sis.len();
+
+            let config = IndexWriterConfig::default();
+            let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+            index_writer.force_merge(3, true).unwrap();
+            index_writer.close().unwrap();
+
+            let sis =
+                SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory).unwrap();
+            let optseg_count = sis.len();
+            if seg_count < 3 {
+                assert_eq!(seg_count, optseg_count);
+            } else {
+                assert_eq!(3, optseg_count);
+            }
+            num_docs += 40;
+        }
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_max_num_segments2() {
+        let dir_name = "/tmp/max_num_segments2";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        let config = IndexWriterConfig::new(
+            Arc::new(CodecEnum::Lucene62(Lucene62Codec::default())),
+            ConcurrentMergeScheduler::default(),
+            TieredMergePolicy::default(),
+        );
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+        for _ in 0..10 {
+            for i in 0..19 {
+                let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+                let mut field = BinaryDocValuesField::new("foo", format!("{}", i).as_bytes());
+                field.field.field_type.index_options = IndexOptions::Docs;
+                fields.push(Box::new(field));
+
+                index_writer.add_document(fields).unwrap();
+            }
+            index_writer.commit().unwrap();
+            IndexWriterInner::wait_for_merges(&index_writer).unwrap();
+            index_writer.commit().unwrap();
+            let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory);
+            let seg_count = sis.unwrap().len();
+            IndexWriterInner::force_merge(&index_writer, 7, true).unwrap();
+            index_writer.commit().unwrap();
+            IndexWriterInner::wait_for_merges(&index_writer).unwrap();
+            let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory);
+            let optseg_count = sis.unwrap().len();
+            if seg_count < 7 {
+                assert_eq!(seg_count, optseg_count);
+            } else {
+                assert_eq!(7, optseg_count);
+            }
+        }
+        index_writer.close().unwrap();
+        close_dir(dir_name).unwrap();
+    }
+
+    pub struct IntPointField;
+
+    impl IntPointField {
+        pub fn new(name: &str, point: &[i32]) -> Field {
+            let field = Field::new_bytes(
+                name.to_string(),
+                Self::pack(point),
+                Self::get_type(point.len()),
+            );
+            field
+        }
+
+        fn get_type(num_dims: usize) -> FieldType {
+            let mut field_type = FieldType::default();
+            field_type.set_dimensions(num_dims as u32, 4).unwrap();
+            field_type
+        }
+
+        fn pack(point: &[i32]) -> Vec<u8> {
+            debug_assert!(!point.is_empty());
+            let mut packed = vec![0u8; point.len() * 4];
+            for dim in 0..point.len() {
+                Self::encode_dimension(point[dim], &mut packed[dim * 4..(dim + 1) * 4]);
+            }
+            packed
+        }
+
+        fn encode_dimension(value: i32, dest: &mut [u8]) {
+            int2sortable_bytes(value, dest);
+        }
+    }
+
+    #[test]
+    fn test_max_num_segments2_with_binary() {
+        let dir_name = "/tmp/test_max_num_segments2_with_binary";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+
+        let sort_fields: Vec<SortField> = vec![SortField::Simple(SimpleSortField::new(
+            String::from("sorted"),
+            SortFieldType::String,
+            false,
+        ))];
+        let index_sort = Sort::new(sort_fields);
+        let mut config = IndexWriterConfig::new(
+            Arc::new(CodecEnum::Lucene62(Lucene62Codec::default())),
+            ConcurrentMergeScheduler::default(),
+            TieredMergePolicy::default(),
+        );
+        config.index_sort = Some(index_sort);
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+        for _ in 0..2 {
+            for _ in 0..19 {
+                let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+                // add indexed text field
+                let b = BytesRef::new(&vec![0u8; 32]);
+                doc.push(Box::new(SortedDocValuesField::new(
+                    "sorted".into(),
+                    b.bytes(),
+                )));
+                // doc.push(Box::new(SortedSetDocValuesField::new("sortedset".into(), b.bytes())));
+                // add the document
+                index_writer.add_document(doc).unwrap();
+            }
+            index_writer.commit().unwrap();
+            IndexWriterInner::wait_for_merges(&index_writer).unwrap();
+            index_writer.commit().unwrap();
+            let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory);
+            let seg_count = sis.unwrap().len();
+            IndexWriterInner::force_merge(&index_writer, 7, true).unwrap();
+            index_writer.commit().unwrap();
+            IndexWriterInner::wait_for_merges(&index_writer).unwrap();
+            let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory);
+            let optseg_count = sis.unwrap().len();
+            if seg_count < 7 {
+                assert_eq!(seg_count, optseg_count);
+            } else {
+                assert_eq!(7, optseg_count);
+            }
+        }
+        index_writer.close().unwrap();
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_max_num_segments2_with_point() {
+        let dir_name = "/tmp/test_max_num_segments2_with_point";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        let config = IndexWriterConfig::new(
+            Arc::new(CodecEnum::Lucene62(Lucene62Codec::default())),
+            ConcurrentMergeScheduler::default(),
+            TieredMergePolicy::default(),
+        );
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+        for _ in 0..10 {
+            for i in 0..19 {
+                let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+                // add indexed text field
+                let v: i32 = i;
+                // let bytes = IntPoint::pack(&nums);
+                doc.push(Box::new(SortedNumericDocValuesField::new(
+                    "sortednumeric",
+                    v as i64,
+                )));
+                doc.push(Box::new(NumericDocValuesField::new("numeric", v as i64)));
+                doc.push(Box::new(IntPointField::new("point", &vec![v])));
+                let b = BytesRef::new(&vec![0u8; 32]);
+                doc.push(Box::new(SortedDocValuesField::new(
+                    "sorted".into(),
+                    b.bytes(),
+                )));
+                doc.push(Box::new(SortedSetDocValuesField::new(
+                    "sortedset".into(),
+                    b.bytes(),
+                )));
+                // add the document
+                index_writer.add_document(doc).unwrap();
+            }
+            index_writer.commit().unwrap();
+            IndexWriterInner::wait_for_merges(&index_writer).unwrap();
+            index_writer.commit().unwrap();
+            let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory);
+            let seg_count = sis.unwrap().len();
+            IndexWriterInner::force_merge(&index_writer, 7, true).unwrap();
+            index_writer.commit().unwrap();
+            IndexWriterInner::wait_for_merges(&index_writer).unwrap();
+            let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory);
+            let optseg_count = sis.unwrap().len();
+            if seg_count < 7 {
+                assert_eq!(seg_count, optseg_count);
+            } else {
+                assert_eq!(7, optseg_count);
+            }
+        }
+        index_writer.close().unwrap();
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_background_force_merge() {
+        let dir_name = "/tmp/background_force_merge";
+        for pass in 0..2 {
+            let (directory, index_writer) = default_index_writer(dir_name);
+            for i in 0..100 {
+                let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+                let mut field = BinaryDocValuesField::new("foo", format!("{}", i).as_bytes());
+                field.field.field_type.index_options = IndexOptions::Docs;
+                fields.push(Box::new(field));
+
+                index_writer.add_document(fields).unwrap();
+            }
+            index_writer.force_merge(1, false).unwrap();
+
+            if pass == 0 {
+                index_writer.close().unwrap();
+                let reader = StandardDirectoryReader::<
+                    FSDirectory,
+                    Lucene62Codec,
+                    ConcurrentMergeScheduler,
+                    TieredMergePolicy,
+                >::open(directory.clone())
+                .unwrap();
+                assert_eq!(1, reader.leaves().len());
+            } else {
+                for i in 0..2 {
+                    let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+                    let mut field = BinaryDocValuesField::new("foo", format!("{}", i).as_bytes());
+                    field.field.field_type.index_options = IndexOptions::Docs;
+                    fields.push(Box::new(field));
+
+                    index_writer.add_document(fields).unwrap();
+                }
+                index_writer.close().unwrap();
+                let reader = StandardDirectoryReader::<
+                    FSDirectory,
+                    Lucene62Codec,
+                    ConcurrentMergeScheduler,
+                    TieredMergePolicy,
+                >::open(directory.clone())
+                .unwrap();
+                assert!(reader.leaves().len() > 1);
+                let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&directory);
+                assert_eq!(2, sis.unwrap().len());
+            }
+        }
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_doc_count() {
+        let dir_name = "/tmp/doc_count";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        let config = IndexWriterConfig::default();
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+
+        for i in 0..100 {
+            index_writer.add_document(create_doc(i)).unwrap();
+        }
+        assert_eq!(100, index_writer.max_doc() as i32);
+        index_writer.close().unwrap();
+
+        let config = IndexWriterConfig::default();
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+
+        for i in 0..40 {
+            index_writer
+                .delete_documents_by_terms(vec![Term::new(
+                    "foo".into(),
+                    format!("{}", i).as_bytes().to_vec(),
+                )])
+                .unwrap();
+        }
+        index_writer.close().unwrap();
+
+        {
+            let reader = StandardDirectoryReader::<
+                FSDirectory,
+                Lucene62Codec,
+                ConcurrentMergeScheduler,
+                TieredMergePolicy,
+            >::open(directory.clone())
+            .unwrap();
+            assert_eq!(60, reader.num_docs());
+        }
+
+        let config = IndexWriterConfig::default();
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+        assert_eq!(60, index_writer.num_docs());
+        index_writer.force_merge(1, true).unwrap();
+        assert_eq!(60, index_writer.max_doc());
+        assert_eq!(60, index_writer.num_docs());
+        index_writer.close().unwrap();
+
+        {
+            let reader = StandardDirectoryReader::<
+                FSDirectory,
+                Lucene62Codec,
+                ConcurrentMergeScheduler,
+                TieredMergePolicy,
+            >::open(directory.clone())
+            .unwrap();
+            assert_eq!(60, reader.num_docs());
+            assert_eq!(60, reader.max_doc());
+        }
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Create;
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+        assert_eq!(0, index_writer.max_doc());
+        assert_eq!(0, index_writer.num_docs());
+        index_writer.close().unwrap();
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_create_with_reader() {
+        let dir_name = "/tmp/create_with_reader";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        let config = IndexWriterConfig::default();
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+
+        index_writer.add_document(create_doc(0)).unwrap();
+        index_writer.close().unwrap();
+
+        let reader = StandardDirectoryReader::<
+            FSDirectory,
+            Lucene62Codec,
+            ConcurrentMergeScheduler,
+            TieredMergePolicy,
+        >::open(directory.clone())
+        .unwrap();
+        assert_eq!(reader.num_docs(), 1);
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Create;
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+        assert_eq!(index_writer.max_doc(), 0);
+        index_writer.add_document(create_doc(1)).unwrap();
+        index_writer.close().unwrap();
+
+        assert_eq!(reader.num_docs(), 1);
+        let reader2 = StandardDirectoryReader::<
+            FSDirectory,
+            Lucene62Codec,
+            ConcurrentMergeScheduler,
+            TieredMergePolicy,
+        >::open(directory.clone())
+        .unwrap();
+        assert_eq!(reader2.num_docs(), 1);
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_index_no_documents() {
+        let dir_name = "/tmp/index_no_documents";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        let config = IndexWriterConfig::default();
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+
+        index_writer.commit().unwrap();
+        index_writer.close().unwrap();
+
+        {
+            let reader = StandardDirectoryReader::<
+                FSDirectory,
+                Lucene62Codec,
+                ConcurrentMergeScheduler,
+                TieredMergePolicy,
+            >::open(directory.clone())
+            .unwrap();
+            assert_eq!(0, reader.num_docs());
+            assert_eq!(0, reader.max_doc());
+        }
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Append;
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+        index_writer.commit().unwrap();
+        index_writer.close().unwrap();
+
+        {
+            let reader = StandardDirectoryReader::<
+                FSDirectory,
+                Lucene62Codec,
+                ConcurrentMergeScheduler,
+                TieredMergePolicy,
+            >::open(directory.clone())
+            .unwrap();
+            assert_eq!(0, reader.num_docs());
+            assert_eq!(0, reader.max_doc());
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type.tokenized = true;
+        field_type.stored = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String, field_type: FieldType) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(field_name, field_type, None, Some(Box::new(token_stream)))
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_enabling_norms() {
+        let dir_name = "/tmp/enabling_norms";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        let mut config = IndexWriterConfig::default();
+        config.max_buffered_docs = Some(10);
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+
+        let mut custom_type = indexed_text_field_type();
+        custom_type.omit_norms = true;
+
+        let mut stored_text_type = indexed_text_field_type();
+        stored_text_type.stored = false;
+
+        for j in 0..10 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            if j != 8 {
+                doc.push(Box::new(new_index_text_field(
+                    "field".into(),
+                    "aaa".into(),
+                    custom_type.clone(),
+                )));
+            } else {
+                doc.push(Box::new(new_index_text_field(
+                    "field".into(),
+                    "aaa".into(),
+                    stored_text_type.clone(),
+                )));
+            }
+            index_writer.add_document(doc).unwrap();
+        }
+        index_writer.close().unwrap();
+
+        {
+            let search_term = Term::new("field".into(), "aaa".as_bytes().to_vec());
+            let reader = StandardDirectoryReader::<
+                FSDirectory,
+                Lucene62Codec,
+                ConcurrentMergeScheduler,
+                TieredMergePolicy,
+            >::open(directory.clone())
+            .unwrap();
+            let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+            let term_query: TermQuery = TermQuery::new(search_term, 1.0, None);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&term_query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 10);
+        }
+
+        let mut config = IndexWriterConfig::default();
+        config.max_buffered_docs = Some(10);
+        config.open_mode = OpenMode::Create;
+        let index_writer = IndexWriter::new(directory.clone(), Arc::new(config)).unwrap();
+
+        for j in 0..27 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            if j != 26 {
+                doc.push(Box::new(new_index_text_field(
+                    "field".into(),
+                    "aaa".into(),
+                    custom_type.clone(),
+                )));
+            } else {
+                doc.push(Box::new(new_index_text_field(
+                    "field".into(),
+                    "aaa".into(),
+                    stored_text_type.clone(),
+                )));
+            }
+            index_writer.add_document(doc).unwrap();
+        }
+        index_writer.close().unwrap();
+
+        {
+            let search_term = Term::new("field".into(), "aaa".as_bytes().to_vec());
+            let reader = StandardDirectoryReader::<
+                FSDirectory,
+                Lucene62Codec,
+                ConcurrentMergeScheduler,
+                TieredMergePolicy,
+            >::open(directory.clone())
+            .unwrap();
+            let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+            let term_query: TermQuery = TermQuery::new(search_term, 1.0, None);
+
+            let mut collector = TopDocsCollector::new(100);
+            index_searcher.search(&term_query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 27);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_rucene_add_indexes() {
+        let dir_name = "/tmp/rucene_add_indexes";
+        let dir_name_aux = "/tmp/rucene_add_indexes_aux";
+        let dir_name_aux2 = "/tmp/rucene_add_indexes_aux2";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+        let aux = Arc::new(open_dir(dir_name_aux).unwrap());
+        let aux2 = Arc::new(open_dir(dir_name_aux2).unwrap());
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Create;
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        let mut field_type = indexed_text_field_type();
+        field_type.stored = false;
+        for _ in 0..100 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            doc.push(Box::new(new_index_text_field(
+                "content".into(),
+                "aaa".into(),
+                field_type.clone(),
+            )));
+            index_writer.add_document(doc).unwrap();
+        }
+        assert_eq!(100, index_writer.max_doc());
+        index_writer.close().unwrap();
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Create;
+        let index_writer = IndexWriter::new(aux.clone(), Arc::new(config)).unwrap();
+
+        for _ in 0..40 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            doc.push(Box::new(new_index_text_field(
+                "content".into(),
+                "aaa".into(),
+                field_type.clone(),
+            )));
+            index_writer.add_document(doc).unwrap();
+        }
+        assert_eq!(40, index_writer.max_doc());
+        index_writer.close().unwrap();
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Create;
+        let index_writer = IndexWriter::new(aux2.clone(), Arc::new(config)).unwrap();
+
+        for _ in 0..50 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            doc.push(Box::new(new_index_text_field(
+                "content".into(),
+                "aaa".into(),
+                field_type.clone(),
+            )));
+            index_writer.add_document(doc).unwrap();
+        }
+        assert_eq!(50, index_writer.max_doc());
+        index_writer.close().unwrap();
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Append;
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+        assert_eq!(100, index_writer.max_doc());
+        index_writer.add_indexes(vec![aux, aux2], true).unwrap();
+        assert_eq!(190, index_writer.max_doc());
+        index_writer.close().unwrap();
+
+        let dir_name_aux3 = "/tmp/rucene_add_indexes_aux3";
+        let aux3 = Arc::new(open_dir(dir_name_aux3).unwrap());
+        let config = IndexWriterConfig::default();
+        let index_writer = IndexWriter::new(aux3.clone(), Arc::new(config)).unwrap();
+
+        for _ in 0..40 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            doc.push(Box::new(new_index_text_field(
+                "content".into(),
+                "aaa".into(),
+                field_type.clone(),
+            )));
+            index_writer.add_document(doc).unwrap();
+        }
+        assert_eq!(40, index_writer.max_doc());
+        index_writer.close().unwrap();
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Append;
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+        assert_eq!(190, index_writer.max_doc());
+        index_writer.add_indexes(vec![aux3], true).unwrap();
+        assert_eq!(230, index_writer.max_doc());
+        index_writer.close().unwrap();
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Append;
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+        index_writer.force_merge(1, true).unwrap();
+        index_writer.close().unwrap();
+
+        let dir_name_aux4 = "/tmp/rucene_add_indexes_aux4";
+        let aux4 = Arc::new(open_dir(dir_name_aux4).unwrap());
+        let config = IndexWriterConfig::default();
+        let index_writer = IndexWriter::new(aux4.clone(), Arc::new(config)).unwrap();
+        for _ in 0..1 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            doc.push(Box::new(new_index_text_field(
+                "content".into(),
+                "aaa".into(),
+                field_type.clone(),
+            )));
+            index_writer.add_document(doc).unwrap();
+        }
+        index_writer.close().unwrap();
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Append;
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+        assert_eq!(230, index_writer.max_doc());
+        index_writer.add_indexes(vec![aux4], true).unwrap();
+        assert_eq!(231, index_writer.max_doc());
+        index_writer.close().unwrap();
+
+        close_dir(dir_name).unwrap();
+        close_dir(dir_name_aux).unwrap();
+        close_dir(dir_name_aux2).unwrap();
+        close_dir(dir_name_aux3).unwrap();
+        close_dir(dir_name_aux4).unwrap();
+    }
+
+    #[test]
+    fn test_rucene_add_indexes_with_sorter() {
+        let dir_name = "/tmp/test_rucene_add_indexes_with_sorter";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+
+        let sort_fields: Vec<SortField> = vec![
+            SortField::SortedNumeric(SortedNumericSortField::with_default_selector(
+                String::from("sortednumeric"),
+                SortFieldType::Long,
+                true,
+            )),
+            SortField::Simple(SimpleSortField::new(
+                String::from("numeric"),
+                SortFieldType::Long,
+                true,
+            )),
+        ];
+        let sorter = Sort::new(sort_fields);
+        let mut config = IndexWriterConfig::default();
+        config.merge_policy.set_max_merge_at_once(2).unwrap();
+        config.merge_policy.set_segs_per_tier(2.0).unwrap();
+        config
+            .merge_policy
+            .set_max_merge_at_once_explicit(30)
+            .unwrap();
+        config
+            .merge_policy
+            .set_max_merged_segment_mb(5.0 * 1024.0)
+            .unwrap();
+        config.open_mode = OpenMode::Create;
+        config.index_sort = Some(sorter);
+        let index_writer_dir = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        for i in 0..100 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i32 = i;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "sortednumeric",
+                v as i64,
+            )));
+            doc.push(Box::new(NumericDocValuesField::new("numeric", v as i64)));
+            doc.push(Box::new(IntPointField::new("point", &vec![v])));
+            let b = BytesRef::new(&vec![0u8; 32]);
+            doc.push(Box::new(SortedDocValuesField::new(
+                "sorted".into(),
+                b.bytes(),
+            )));
+            doc.push(Box::new(SortedSetDocValuesField::new(
+                "sortedset".into(),
+                b.bytes(),
+            )));
+            index_writer_dir.add_document(doc).unwrap();
+        }
+        assert_eq!(100, index_writer_dir.max_doc());
+        // index_writer.close().unwrap();
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Create;
+        let index_writer_aux = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        for i in 0..40 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i32 = i;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "sortednumeric",
+                v as i64,
+            )));
+            doc.push(Box::new(NumericDocValuesField::new("numeric", v as i64)));
+            doc.push(Box::new(IntPointField::new("point", &vec![v])));
+            let b = BytesRef::new(&vec![0u8; 32]);
+            doc.push(Box::new(SortedDocValuesField::new(
+                "sorted".into(),
+                b.bytes(),
+            )));
+            doc.push(Box::new(SortedSetDocValuesField::new(
+                "sortedset".into(),
+                b.bytes(),
+            )));
+            index_writer_aux.add_document(doc).unwrap();
+        }
+        assert_eq!(40, index_writer_aux.max_doc());
+        index_writer_aux.commit().unwrap();
+
+        let mut one_merge = OneMerge::<FSDirectory, CodecEnum>::new(
+            index_writer_aux.writer.segment_infos.segments.clone(),
+            index_writer_dir.next_merge_id(),
+        )
+        .unwrap();
+        // index_writer_aux.close().unwrap();
+        one_merge.register_done = true;
+
+        index_writer_dir.merge(&mut one_merge).unwrap();
+
+        assert_eq!(140, index_writer_dir.max_doc());
+        index_writer_aux.close().unwrap();
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_with_pending_deletes() {
+        let dir_name = "/tmp/with_pending_deletes";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+
+        let dir_name_aux = "/tmp/with_pending_deletes_aux";
+        let aux = Arc::new(open_dir(dir_name_aux).unwrap());
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Create;
+        config.max_buffered_docs = Some(1000 as u32);
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        let mut field_type = indexed_text_field_type();
+        field_type.stored = false;
+        for _ in 0..1000 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            doc.push(Box::new(new_index_text_field(
+                "content".into(),
+                "aaa".into(),
+                field_type.clone(),
+            )));
+            index_writer.add_document(doc).unwrap();
+        }
+        assert_eq!(1000, index_writer.max_doc());
+        index_writer.close().unwrap();
+        let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&dir).unwrap();
+        let seg_count = sis.len();
+        assert_eq!(1, seg_count);
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Create;
+        config.max_buffered_docs = Some(1000 as u32);
+        let mut index_writer = IndexWriter::new(aux.clone(), Arc::new(config)).unwrap();
+
+        for _ in 0..3 {
+            for _ in 0..10 {
+                let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+                doc.push(Box::new(new_index_text_field(
+                    "content".into(),
+                    "aaa".into(),
+                    field_type.clone(),
+                )));
+                index_writer.add_document(doc).unwrap();
+            }
+            index_writer.close().unwrap();
+            let mut config = IndexWriterConfig::default();
+            config.open_mode = OpenMode::Append;
+            config.max_buffered_docs = Some(1000 as u32);
+            index_writer = IndexWriter::new(aux.clone(), Arc::new(config)).unwrap();
+        }
+        assert_eq!(30, index_writer.max_doc());
+        index_writer.close().unwrap();
+        let sis = SegmentInfos::<FSDirectory, CodecEnum>::read_latest_commit(&aux).unwrap();
+        let seg_count = sis.len();
+        assert_eq!(3, seg_count);
+
+        let mut config = IndexWriterConfig::default();
+        config.open_mode = OpenMode::Append;
+        index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+        index_writer.add_indexes(vec![aux], true).unwrap();
+
+        for i in 0..20 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            doc.push(Box::new(new_index_text_field(
+                "id".into(),
+                format!("{}", i % 10).into(),
+                field_type.clone(),
+            )));
+            doc.push(Box::new(new_index_text_field(
+                "content".into(),
+                format!("aaa {}", i).into(),
+                field_type.clone(),
+            )));
+            index_writer
+                .update_document(
+                    doc,
+                    Some(Term::new(
+                        "id".into(),
+                        format!("{}", i % 10).as_bytes().to_vec(),
+                    )),
+                )
+                .unwrap();
+        }
+
+        let span_term_query1 =
+            SpanTermQuery::new(Term::new("content".into(), "aaa".as_bytes().to_vec()), None);
+
+        let span_term_query2 =
+            SpanTermQuery::new(Term::new("content".into(), "14".as_bytes().to_vec()), None);
+
+        let span_near_query = SpanNearQuery::new(
+            vec![
+                SpanQueryEnum::Term(span_term_query1),
+                SpanQueryEnum::Term(span_term_query2),
+            ],
+            0,
+            true,
+        )
+        .unwrap();
+
+        index_writer
+            .delete_documents_by_queries(vec![Arc::new(span_near_query)])
+            .unwrap();
+
+        index_writer.force_merge(1, true).unwrap();
+        index_writer.commit().unwrap();
+
+        {
+            let reader = StandardDirectoryReader::<
+                FSDirectory,
+                Lucene62Codec,
+                ConcurrentMergeScheduler,
+                TieredMergePolicy,
+            >::open(dir.clone())
+            .unwrap();
+            assert_eq!(reader.max_doc(), 1039);
+            assert_eq!(reader.num_docs(), 1039);
+        }
+
+        index_writer.close().unwrap();
+
+        close_dir(dir_name).unwrap();
+        close_dir(dir_name_aux).unwrap();
+    }
+
+    #[test]
+    fn test_flush_with_no_merging() {
+        let dir_name = "/tmp/flush_with_no_merging";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+        // let mut config = IndexWriterConfig::default();
+        let mut config = IndexWriterConfig::new(
+            Arc::new(CodecEnum::Lucene62(Lucene62Codec::default())),
+            ConcurrentMergeScheduler::default(),
+            TieredMergePolicy::default(),
+        );
+        config.max_buffered_docs = Some(2 as u32);
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        let custom_type = indexed_text_field_type();
+        assert_eq!(true, index_writer.is_open());
+        for _ in 0..19 {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            doc.push(Box::new(new_index_text_field(
+                "content".into(),
+                "aaa".into(),
+                custom_type.clone(),
+            )));
+            index_writer.add_document(doc).unwrap();
+        }
+        assert_eq!(2, index_writer.writer.config.max_buffered_docs());
+        assert_eq!(19, index_writer.num_docs());
+        index_writer.flush().unwrap();
+        assert_eq!(1, index_writer.num_segments());
+        index_writer.close().unwrap();
+        assert_eq!(true, index_writer.is_closed());
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_basic_string_index_sort_sorted() {
+        let dir_name = "/tmp/test_basic_string_index_sort_sorted";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+        let sort_fields: Vec<SortField> = vec![SortField::Simple(SimpleSortField::new(
+            String::from("title"),
+            SortFieldType::String,
+            false,
+        ))];
+        let index_sort = Sort::new(sort_fields);
+        let mut config = IndexWriterConfig::default();
+        config.index_sort = Some(index_sort);
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        let mut terms = vec![];
+        for i in 0..3 {
+            let mut fields: Vec<Box<dyn Fieldable>> = vec![];
+            let term = vec![109u8, (97 + i) as u8];
+            let mut field = SortedDocValuesField::new("title", &term);
+            field.field.field_type.index_options = IndexOptions::Docs;
+            fields.push(Box::new(field));
+            index_writer.add_document(fields).unwrap();
+
+            terms.push(term);
+        }
+
+        // index_writer.commit().unwrap();
+        index_writer.force_merge(1, true).unwrap();
+        index_writer.close().unwrap();
+
+        let reader = StandardDirectoryReader::<
+            FSDirectory,
+            Lucene62Codec,
+            ConcurrentMergeScheduler,
+            TieredMergePolicy,
+        >::open(dir.clone())
+        .unwrap();
+        let sub_readers = reader.leaves();
+        assert_eq!(sub_readers.len(), 1);
+        let leaf = sub_readers.first().unwrap().reader;
+        assert_eq!(3, leaf.max_doc());
+        let mut values = leaf.get_sorted_doc_values("title").unwrap();
+
+        assert_eq!(terms[0], values.get(0).unwrap());
+        assert_eq!(terms[1], values.get(1).unwrap());
+        assert_eq!(terms[2], values.get(2).unwrap());
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_basic_string_index_sort_numeric() {
+        let dir_name = "/tmp/test_basic_string_index_sort_numeric";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+        let sort_fields: Vec<SortField> = vec![SortField::SortedNumeric(
+            SortedNumericSortField::with_field(String::from("title"), SortFieldType::Long),
+        )];
+        let index_sort = Sort::new(sort_fields);
+        let mut config = IndexWriterConfig::default();
+        config.index_sort = Some(index_sort);
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+        // add indexed text field
+        let v: i64 = 32;
+        // let bytes = IntPoint::pack(&nums);
+        doc.push(Box::new(NumericDocValuesField::new("title", v)));
+        // add the document
+        index_writer.add_document(doc).unwrap();
+        // index_writer.commit().unwrap();
+
+        let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+        // add indexed text field
+        let v: i64 = 10;
+        // let bytes = IntPoint::pack(&nums);
+        doc.push(Box::new(NumericDocValuesField::new("title", v)));
+        // add the document
+        index_writer.add_document(doc).unwrap();
+        // index_writer.commit().unwrap();
+
+        let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+        // add indexed text field
+        let v: i64 = 30;
+        // let bytes = IntPoint::pack(&nums);
+        doc.push(Box::new(NumericDocValuesField::new("title", v)));
+        // add the document
+        index_writer.add_document(doc).unwrap();
+        index_writer.commit().unwrap();
+
+        // index_writer.commit().unwrap();
+        index_writer.force_merge(1, true).unwrap();
+        index_writer.close().unwrap();
+
+        let reader = StandardDirectoryReader::<
+            FSDirectory,
+            Lucene62Codec,
+            ConcurrentMergeScheduler,
+            TieredMergePolicy,
+        >::open(dir.clone())
+        .unwrap();
+        let sub_readers = reader.leaves();
+        assert_eq!(sub_readers.len(), 1);
+        let leaf = sub_readers.first().unwrap().reader;
+        assert_eq!(3, leaf.max_doc());
+        let mut values = leaf.get_numeric_doc_values("title").unwrap();
+
+        assert_eq!(10, values.get_mut(0).unwrap());
+        assert_eq!(30, values.get_mut(1).unwrap());
+        assert_eq!(32, values.get_mut(2).unwrap());
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_basic_string_index_sort_sorted_numeric() {
+        let dir_name = "/tmp/test_basic_string_index_sort_sorted_numeric";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+        let sort_fields: Vec<SortField> = vec![SortField::SortedNumeric(
+            SortedNumericSortField::with_field(String::from("title"), SortFieldType::Long),
+        )];
+        let index_sort = Sort::new(sort_fields);
+        let mut config = IndexWriterConfig::default();
+        config.index_sort = Some(index_sort);
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+        // add indexed text field
+        let v: i64 = 32;
+        // let bytes = IntPoint::pack(&nums);
+        doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+        // add the document
+        index_writer.add_document(doc).unwrap();
+        // index_writer.commit().unwrap();
+
+        let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+        // add indexed text field
+        let v: i64 = 10;
+        // let bytes = IntPoint::pack(&nums);
+        doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+        // add the document
+        index_writer.add_document(doc).unwrap();
+        // index_writer.commit().unwrap();
+
+        let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+        // add indexed text field
+        let v: i64 = 30;
+        // let bytes = IntPoint::pack(&nums);
+        doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+        // add the document
+        index_writer.add_document(doc).unwrap();
+        index_writer.commit().unwrap();
+
+        // index_writer.commit().unwrap();
+        index_writer.force_merge(1, true).unwrap();
+        index_writer.close().unwrap();
+
+        let reader = StandardDirectoryReader::<
+            FSDirectory,
+            Lucene62Codec,
+            ConcurrentMergeScheduler,
+            TieredMergePolicy,
+        >::open(dir.clone())
+        .unwrap();
+        let sub_readers = reader.leaves();
+        assert_eq!(sub_readers.len(), 1);
+        let leaf = sub_readers.first().unwrap().reader;
+        assert_eq!(3, leaf.max_doc());
+        let mut values = leaf.get_sorted_numeric_doc_values("title").unwrap();
+        // assert_eq!(3, values.count());
+
+        let ans = vec![10, 30, 32];
+        for i in 0..3 {
+            values.set_document(i).unwrap();
+            assert_eq!(ans[i as usize], values.value_at(i as usize).unwrap());
+            // println!("v0 = {}",values.value_at(0).unwrap());
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    pub struct SortedDocValuesField {
+        pub field: Field,
+    }
+
+    impl SortedDocValuesField {
+        pub fn new(name: &str, value: &[u8]) -> SortedDocValuesField {
+            SortedDocValuesField {
+                field: Field::new(
+                    String::from(name),
+                    SORTED_DOC_VALUES_FIELD_TYPE,
+                    Some(VariantValue::from(value)),
+                    None,
+                ),
+            }
+        }
+    }
+
+    impl Fieldable for SortedDocValuesField {
+        fn name(&self) -> &str {
+            self.field.name()
+        }
+
+        fn field_type(&self) -> &FieldType {
+            self.field.field_type()
+        }
+
+        fn boost(&self) -> f64 {
+            self.field.boost()
+        }
+
+        fn field_data(&self) -> Option<&VariantValue> {
+            self.field.field_data()
+        }
+
+        fn token_stream(&mut self) -> Result<Box<dyn TokenStream>> {
+            self.field.token_stream()
+        }
+
+        fn binary_value(&self) -> Option<&[u8]> {
+            self.field.binary_value()
+        }
+
+        fn string_value(&self) -> Option<&str> {
+            self.field.string_value()
+        }
+
+        fn numeric_value(&self) -> Option<Numeric> {
+            self.field.numeric_value()
+        }
+    }
+
+    #[test]
+    fn test_length_prefix_across_two_pages() {
+        let dir_name = "/tmp/test_length_prefix_across_two_pages";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+        let config = IndexWriterConfig::default();
+        let index_writer = IndexWriter::new(dir.clone(), Arc::new(config)).unwrap();
+
+        let mut bytes = vec![0u8; 32];
+        let b = BytesRef::new(&bytes);
+
+        let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+        let mut field = SortedDocValuesField::new("field".into(), b.bytes());
+        field.field.field_type.index_options = IndexOptions::Docs;
+
+        doc.push(Box::new(field));
+
+        index_writer.add_document(doc).unwrap();
+
+        bytes[0] = 1;
+
+        let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+        // doc.push(Box::new(SortedDocValuesField::new("field".into(), b.bytes())));
+        let mut field = SortedDocValuesField::new("field".into(), b.bytes());
+        field.field.field_type.index_options = IndexOptions::Docs;
+
+        doc.push(Box::new(field));
+        index_writer.add_document(doc).unwrap();
+
+        index_writer.force_merge(1, true).unwrap();
+        let leaf_reader = index_writer.get_reader(true, false).unwrap();
+        index_writer.close().unwrap();
+
+        // let mut s = DocValues::get_sorted(reader.leaves().first().unwrap().reader,
+        // "field".into()).unwrap();
+        let reader = leaf_reader.leaves().first().unwrap().reader;
+        let mut s = reader.get_sorted_doc_values("field").unwrap();
+        let x = s.get_ord(0).unwrap();
+        let y = s.lookup_ord(x).unwrap();
+        assert_eq!(bytes.len(), y.len());
+        bytes[0] = 0;
+        assert_eq!(b.bytes(), y);
+
+        let x = s.get_ord(1).unwrap();
+        println!("x2 = {}", x);
+        let y = s.lookup_ord(x).unwrap();
+        assert_eq!(bytes.len(), y.len());
+        bytes[0] = 1;
+        assert_eq!(b.bytes(), y);
+        close_dir(dir_name).unwrap();
     }
 }

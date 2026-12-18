@@ -78,9 +78,17 @@ where
         self.first.needs_scores() || self.second.needs_scores()
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S) -> Result<()> {
-        self.first.collect(doc, scorer)?;
+    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S) {
+        self.first.collect(doc, scorer);
         self.second.collect(doc, scorer)
+    }
+
+    fn collect_terminate<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S) -> bool {
+        if self.first.collect_terminate(doc, scorer) {
+            return true;
+        }
+
+        self.second.collect_terminate(doc, scorer)
     }
 }
 

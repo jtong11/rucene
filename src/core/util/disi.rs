@@ -13,7 +13,6 @@
 
 use core::search::DocIterator;
 use core::util::DocId;
-use error::Result;
 
 use std::cmp::{Ord, Ordering};
 use std::ops::{Deref, DerefMut};
@@ -22,7 +21,6 @@ use std::ptr;
 pub struct DisiWrapper<T: DocIterator> {
     scorer: T,
     pub doc: DocId,
-    matches: Option<bool>,
     pub next: *mut DisiWrapper<T>,
     pub last_approx_match_doc: DocId,
     pub last_approx_non_match_doc: DocId,
@@ -41,7 +39,6 @@ impl<T: DocIterator> DisiWrapper<T> {
         DisiWrapper {
             scorer,
             doc: -1,
-            matches: None,
             next: ptr::null_mut(),
             last_approx_match_doc: -1,
             last_approx_non_match_doc: -1,
@@ -57,9 +54,6 @@ impl<T: DocIterator> DisiWrapper<T> {
     }
 
     pub fn set_doc(&mut self, doc: DocId) {
-        if self.doc != doc {
-            self.matches = None;
-        }
         self.doc = doc;
     }
 
@@ -71,40 +65,16 @@ impl<T: DocIterator> DisiWrapper<T> {
         self.scorer.doc_id()
     }
 
-    pub fn next_doc(&mut self) -> Result<DocId> {
-        let doc_id = self.inner_mut().next()?;
+    pub fn next(&mut self) -> DocId {
+        let doc_id = self.inner_mut().next();
         self.set_doc(doc_id);
-        Ok(doc_id)
+        doc_id
     }
 
-    pub fn advance(&mut self, target: DocId) -> Result<DocId> {
-        let doc_id = self.inner_mut().advance(target)?;
+    pub fn advance(&mut self, target: DocId) -> DocId {
+        let doc_id = self.inner_mut().advance(target);
         self.set_doc(doc_id);
-        Ok(doc_id)
-    }
-
-    pub fn matches(&mut self) -> Result<bool> {
-        if self.matches.is_none() {
-            self.matches = Some(self.inner_mut().matches()?);
-        }
-
-        Ok(self.matches.unwrap())
-    }
-
-    pub fn match_cost(&self) -> f32 {
-        self.scorer.match_cost()
-    }
-
-    pub fn approximate_next(&mut self) -> Result<DocId> {
-        let doc_id = self.inner_mut().approximate_next()?;
-        self.set_doc(doc_id);
-        Ok(doc_id)
-    }
-
-    pub fn approximate_advance(&mut self, target: DocId) -> Result<DocId> {
-        let doc_id = self.inner_mut().approximate_advance(target)?;
-        self.set_doc(doc_id);
-        Ok(doc_id)
+        doc_id
     }
 
     pub fn cost(&self) -> usize {

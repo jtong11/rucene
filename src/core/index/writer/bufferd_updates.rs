@@ -31,7 +31,7 @@ use core::store::IOContext;
 use core::util::DocId;
 
 use std::cmp::{min, Ordering as CmpOrdering};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{binary_heap::BinaryHeap, HashMap};
 use std::fmt;
 use std::mem;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -255,14 +255,14 @@ impl<C: Codec> FrozenBufferedUpdates<C> {
             num_term_deletes: deletes.num_term_deletes.load(Ordering::Acquire),
             num_query_deletes,
             num_updates,
-            gen: u64::max_value(),
+            gen: u64::MAX,
             // used as a sentinel of invalid
             is_segment_private,
         }
     }
 
     pub fn set_del_gen(&mut self, gen: u64) {
-        assert_eq!(self.gen, u64::max_value());
+        assert_eq!(self.gen, u64::MAX);
         self.gen = gen;
         self.terms.set_del_gen(gen);
     }
@@ -366,6 +366,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
         &self,
         pool: &ReaderPool<D, C, MS, MP>,
         infos: &[Arc<SegmentCommitInfo<D, C>>],
+        need_write: bool,
     ) -> Result<ApplyDeletesResult<D, C>>
     where
         D: Directory + Send + Sync + 'static,
@@ -379,7 +380,8 @@ impl<C: Codec> BufferedUpdatesStream<C> {
         };
         let mut seg_states = Vec::with_capacity(infos.len());
         let gen = self.next_gen.load(Ordering::Acquire);
-        match updates_stream.do_apply_deletes_and_updates(pool, infos, &mut seg_states) {
+        match updates_stream.do_apply_deletes_and_updates(pool, infos, &mut seg_states, need_write)
+        {
             Ok(Some(res)) => {
                 return Ok(res);
             }
@@ -403,6 +405,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
         pool: &ReaderPool<D, C, MS, MP>,
         infos: &[Arc<SegmentCommitInfo<D, C>>],
         seg_states: &mut Vec<SegmentState<D, C, MS, MP>>,
+        need_write: bool,
     ) -> Result<Option<ApplyDeletesResult<D, C>>>
     where
         D: Directory + Send + Sync + 'static,
@@ -544,7 +547,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
             if seg_states.is_empty() {
                 self.open_segment_states(pool, infos, seg_states)?;
             }
-            self.apply_doc_values_updates(&coalesce_updates, seg_states.as_mut())?;
+            self.apply_doc_values_updates(&coalesce_updates, seg_states.as_mut(), need_write)?;
         }
 
         self.num_updates.store(0, Ordering::Release);
@@ -576,7 +579,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
     {
         let mut del_count: u64 = 0;
         let mut rld = seg_state.rld.inner.lock()?;
-        let mut searcher = DefaultIndexSearcher::new(Arc::clone(rld.reader()), None);
+        let mut searcher = DefaultIndexSearcher::new(Arc::clone(rld.reader()));
         let query_cache: Arc<dyn QueryCache<C>> = Arc::new(NoCacheQueryCache::new());
         searcher.set_query_cache(query_cache);
         let reader = searcher.reader().leaves().remove(0);
@@ -585,7 +588,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
             if let Some(mut scorer) = weight.create_scorer(&reader)? {
                 let live_docs = reader.reader.live_docs();
                 loop {
-                    let doc = scorer.next()?;
+                    let doc = scorer.next();
                     if doc >= *limit {
                         break;
                     }
@@ -660,11 +663,10 @@ impl<C: Codec> BufferedUpdatesStream<C> {
                 // Get next term merged across all segments
                 let mut should_pop = false;
                 {
-                    let top = queue.peek_mut().unwrap();
-                    let i = top.index;
+                    let mut top = queue.peek_mut().unwrap();
 
                     seg_term_visited_count += 1;
-                    match term.bytes().cmp(seg_states[i].term.as_ref().unwrap()) {
+                    match term.bytes().cmp(top.states_mut().term.as_ref().unwrap()) {
                         CmpOrdering::Less => {
                             break;
                         }
@@ -672,8 +674,9 @@ impl<C: Codec> BufferedUpdatesStream<C> {
                             // fall through
                         }
                         CmpOrdering::Greater => {
-                            debug_assert!(seg_states[i].terms_iterator.is_some());
-                            match seg_states[i]
+                            debug_assert!(top.states_mut().terms_iterator.is_some());
+                            match top
+                                .states_mut()
                                 .terms_iterator
                                 .as_mut()
                                 .unwrap()
@@ -683,14 +686,14 @@ impl<C: Codec> BufferedUpdatesStream<C> {
                                     // fall through
                                 }
                                 SeekStatus::NotFound => {
-                                    seg_states[i].term = Some(
-                                        seg_states[i]
-                                            .terms_iterator
-                                            .as_ref()
-                                            .unwrap()
-                                            .term()?
-                                            .to_vec(),
-                                    );
+                                    let term = top
+                                        .states_mut()
+                                        .terms_iterator
+                                        .as_ref()
+                                        .unwrap()
+                                        .term()?
+                                        .to_vec();
+                                    top.states_mut().term = Some(term);
                                     continue;
                                 }
                                 SeekStatus::End => {
@@ -707,48 +710,47 @@ impl<C: Codec> BufferedUpdatesStream<C> {
                     continue;
                 }
 
-                let idx: usize;
                 {
-                    let top = queue.peek_mut().unwrap();
-                    idx = top.index;
-                    debug_assert_ne!(seg_states[idx].del_gen, del_gen);
-                    debug_assert!(seg_states[idx].terms_iterator.is_some());
+                    let mut top = queue.peek_mut().unwrap();
+                    debug_assert_ne!(top.states_mut().del_gen, del_gen);
+                    debug_assert!(top.states_mut().terms_iterator.is_some());
 
-                    if seg_states[idx].del_gen < del_gen {
+                    if top.states_mut().del_gen < del_gen {
                         // we don't need term frequencies for this
-                        let mut postings = seg_states[idx]
+                        let mut postings = top
+                            .states_mut()
                             .terms_iterator
                             .as_mut()
                             .unwrap()
                             .postings_with_flags(PostingIteratorFlags::NONE)?;
 
                         loop {
-                            let doc_id = postings.next()?;
+                            let doc_id = postings.next();
                             if doc_id == NO_MORE_DOCS {
                                 break;
                             }
-                            if !seg_states[idx].rld.test_doc_id(doc_id as usize)? {
+                            if !top.states_mut().rld.test_doc_id(doc_id as usize)? {
                                 continue;
                             }
-                            if !seg_states[idx].any {
-                                seg_states[idx].rld.init_writable_live_docs()?;
-                                seg_states[idx].any = true;
+                            if !top.states_mut().any {
+                                top.states_mut().rld.init_writable_live_docs()?;
+                                top.states_mut().any = true;
                             }
                             // NOTE: there is no limit check on the docID
                             // when deleting by Term (unlike by Query)
                             // because on flush we apply all Term deletes to
                             // each segment.  So all Term deleting here is
                             // against prior segments:
-                            seg_states[idx].rld.delete(doc_id)?;
+                            top.states_mut().rld.delete(doc_id)?;
                         }
-                        seg_states[idx].postings = Some(postings);
+                        top.states_mut().postings = Some(postings);
                     }
 
-                    seg_states[idx].term =
-                        seg_states[idx].terms_iterator.as_mut().unwrap().next()?;
+                    top.states_mut().term =
+                        top.states_mut().terms_iterator.as_mut().unwrap().next()?;
                 }
 
-                if seg_states[idx].term.is_none() {
+                if queue.peek_mut().unwrap().states_mut().term.is_none() {
                     queue.pop();
                 }
             }
@@ -771,6 +773,7 @@ impl<C: Codec> BufferedUpdatesStream<C> {
         &mut self,
         updates: &CoalescedUpdates<C>,
         seg_states: &mut [SegmentState<D, C, MS, MP>],
+        need_write: bool,
     ) -> Result<u64>
     where
         D: Directory + Send + Sync + 'static,
@@ -801,7 +804,9 @@ impl<C: Codec> BufferedUpdatesStream<C> {
                     .lock()?
                     .add_field_updates(field.clone(), it);
             }
-            seg_state.rld.inner.lock()?.write_field_updates()?;
+            if need_write {
+                seg_state.rld.inner.lock()?.write_field_updates()?;
+            }
         }
         Ok(0)
     }
@@ -910,14 +915,14 @@ impl<C: Codec> BufferedUpdatesStream<C> {
     }
 
     // Lock order IW -> BD
-    /// Remove any BufferDeletes that we on longer need to store because
+    /// Remove any BufferDeletes that we no longer need to store because
     /// all segments in the index have had the deletes applied.
     pub fn prune<D: Directory>(&self, segment_infos: &SegmentInfos<D, C>) {
         let _l = self.lock.lock().unwrap();
         let mut updates = self.updates.lock().unwrap();
         debug_assert!(self.check_delete_stats(&updates));
 
-        let mut min_gen = i64::max_value();
+        let mut min_gen = i64::MAX;
         for info in &segment_infos.segments {
             min_gen = min(info.buffered_deletes_gen(), min_gen);
         }
@@ -972,6 +977,7 @@ impl<D: Directory, C: Codec> ApplyDeletesResult<D, C> {
     }
 }
 
+#[allow(dead_code)]
 struct SegmentState<
     D: Directory + Send + Sync + 'static,
     C: Codec,
@@ -1022,7 +1028,7 @@ struct SegmentStateRef<
     MS: MergeScheduler,
     MP: MergePolicy,
 > {
-    states: *const [SegmentState<D, C, MS, MP>],
+    states: *mut [SegmentState<D, C, MS, MP>],
     index: usize,
 }
 
@@ -1033,8 +1039,12 @@ where
     MS: MergeScheduler,
     MP: MergePolicy,
 {
-    fn new(states: &[SegmentState<D, C, MS, MP>], index: usize) -> Self {
+    fn new(states: &mut [SegmentState<D, C, MS, MP>], index: usize) -> Self {
         Self { states, index }
+    }
+
+    fn states_mut(&mut self) -> &mut SegmentState<D, C, MS, MP> {
+        unsafe { &mut (*self.states)[self.index] }
     }
 }
 
@@ -1124,7 +1134,7 @@ impl<C: Codec> CoalescedUpdates<C> {
 
         for (query, _) in &up.query_and_limits {
             self.queries
-                .insert(query.to_string(), (Arc::clone(query), i32::max_value()));
+                .insert(query.to_string(), (Arc::clone(query), i32::MAX));
         }
     }
 

@@ -127,6 +127,7 @@ pub struct MmapIndexInput {
     source: ReadOnlySource,
     position: usize,
     slice: &'static [u8],
+    #[allow(dead_code)]
     description: String,
 }
 

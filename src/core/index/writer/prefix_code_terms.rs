@@ -19,7 +19,7 @@ use core::util::{BytesRef, BytesRefBuilder};
 use error::Result;
 
 use std::cmp::{min, Ordering};
-use std::collections::BinaryHeap;
+use std::collections::binary_heap::BinaryHeap;
 use std::io::Write;
 use std::mem;
 

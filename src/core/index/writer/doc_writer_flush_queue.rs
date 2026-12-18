@@ -20,7 +20,7 @@ use core::index::writer::IndexWriter;
 use core::index::writer::{DocumentsWriterPerThread, FlushedSegment};
 use core::store::directory::Directory;
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -169,7 +169,10 @@ trait IFlushTicket<D: Directory + Send + Sync + 'static, C: Codec> {
             index_writer.publish_flushed_segment(segment, buffered_update)?;
         } else {
             debug_assert!(buffered_update.is_some());
-            let update = buffered_update.unwrap();
+            let update = match buffered_update {
+                Some(update) => update,
+                _ => bail!(IllegalState("buffered_update is none".into())),
+            };
             if update.any() {
                 index_writer.publish_frozen_updates(update)?;
             }

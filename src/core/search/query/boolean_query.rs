@@ -69,7 +69,7 @@ impl<C: Codec> BooleanQuery<C> {
             } else if shoulds.len() == 1 {
                 shoulds.remove(0)
             } else {
-                Box::new(ConstantScoreQuery::with_boost(filters.remove(0), 0f32))
+                Box::new(ConstantScoreQuery::with_boost(filters.remove(0), 0f64))
             };
             return Ok(query);
         }
@@ -282,7 +282,7 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
         BOOLEAN
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         for must in &mut self.must_weights {
             must.normalize(norm, boost);
         }
@@ -294,8 +294,8 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
         }
     }
 
-    fn value_for_normalization(&self) -> f32 {
-        let mut sum = 0f32;
+    fn value_for_normalization(&self) -> f64 {
+        let mut sum = 0f64;
         for weight in &self.must_weights {
             if weight.needs_scores() {
                 sum += weight.value_for_normalization();
@@ -311,7 +311,7 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
     fn explain(&self, reader: &LeafReaderContext<'_, C>, doc: DocId) -> Result<Explanation> {
         let mut coord = 0;
         let mut max_coord = 0;
-        let mut sum = 0.0f32;
+        let mut sum = 0.0f64;
         let mut fail = false;
         let mut match_count = 0;
         let mut should_match_count = 0;
@@ -330,7 +330,7 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
                 fail = true;
                 subs.push(Explanation::new(
                     false,
-                    0.0f32,
+                    0.0f64,
                     format!("no match on required clause ({})", w),
                     vec![e],
                 ));
@@ -353,21 +353,21 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
         if fail {
             Ok(Explanation::new(
                 false,
-                0.0f32,
+                0.0f64,
                 "Failure to meet condition(s) of required/prohibited clause(s)".to_string(),
                 subs,
             ))
         } else if match_count == 0 {
             Ok(Explanation::new(
                 false,
-                0.0f32,
+                0.0f64,
                 "No matching clauses".to_string(),
                 subs,
             ))
         } else if should_match_count < self.min_should_match {
             Ok(Explanation::new(
                 false,
-                0.0f32,
+                0.0f64,
                 format!(
                     "Failure to match minimum number of optional clauses: {}<{}",
                     should_match_count, self.min_should_match
@@ -378,8 +378,8 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
             // we have a match
             let result = Explanation::new(true, sum, "sum of:".to_string(), subs);
 
-            let coord_factor = 1.0f32;
-            if (coord_factor - 1.0).abs() < ::std::f32::EPSILON {
+            let coord_factor = 1.0f64;
+            if (coord_factor - 1.0).abs() < ::std::f64::EPSILON {
                 Ok(Explanation::new(
                     true,
                     sum * coord_factor,
@@ -412,5 +412,602 @@ impl<C: Codec> fmt::Display for BooleanWeight<C> {
              {})",
             must_str, should_str, must_not_str, self.min_should_match, self.needs_scores
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions, Term};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_boolean_query() {
+        // create index directory
+        let dir_name = "/tmp/boolean_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog and the cat";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick red fox jumps over the sleepy cat and the lazy cat";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog s1";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the happy yellow dog s2 t2";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the sad blue dog s3";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let s1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s1".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s2: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s2".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s3: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s3".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let must_query = BooleanQuery::build(
+                vec![],
+                vec![Box::new(s1), Box::new(s2), Box::new(s3)],
+                vec![],
+                vec![],
+                2,
+            )
+            .unwrap();
+
+            let boolean_query =
+                BooleanQuery::build(vec![must_query], vec![], vec![], vec![], 0).unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+            // assert_eq!(top_docs.score_docs()[0].doc_id(), 1);
+        }
+
+        {
+            let s1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s1".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s2: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s2".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s3: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s3".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let must_query = BooleanQuery::build(
+                vec![],
+                vec![Box::new(s1), Box::new(s2), Box::new(s3)],
+                vec![],
+                vec![],
+                1,
+            )
+            .unwrap();
+
+            let boolean_query =
+                BooleanQuery::build(vec![must_query], vec![], vec![], vec![], 2).unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 2);
+            assert_eq!(top_docs.score_docs()[1].doc_id(), 3);
+            assert_eq!(top_docs.score_docs()[2].doc_id(), 4);
+        }
+
+        {
+            let s1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s1".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s2: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s2".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s3: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s2".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let must_query = BooleanQuery::build(
+                vec![],
+                vec![Box::new(s1), Box::new(s2), Box::new(s3)],
+                vec![],
+                vec![],
+                2,
+            )
+            .unwrap();
+
+            let boolean_query =
+                BooleanQuery::build(vec![must_query], vec![], vec![], vec![], 0).unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 3);
+        }
+
+        {
+            let s1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s2: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s2".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s3: TermQuery = TermQuery::new(
+                Term::new("title".into(), "t2".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let must_query = BooleanQuery::build(
+                vec![],
+                vec![Box::new(s1), Box::new(s2), Box::new(s3)],
+                vec![],
+                vec![],
+                3,
+            )
+            .unwrap();
+
+            let filter_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query = BooleanQuery::build(
+                vec![must_query],
+                vec![],
+                vec![Box::new(filter_query)],
+                vec![],
+                0,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 3);
+        }
+
+        {
+            let s1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s2: TermQuery = TermQuery::new(
+                Term::new("title".into(), "s2".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let s3: TermQuery = TermQuery::new(
+                Term::new("title".into(), "t2".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let must_query = BooleanQuery::build(
+                vec![],
+                vec![Box::new(s1), Box::new(s2), Box::new(s3)],
+                vec![],
+                vec![],
+                2,
+            )
+            .unwrap();
+
+            let filter_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "none".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query = BooleanQuery::build(
+                vec![must_query],
+                vec![],
+                vec![Box::new(filter_query)],
+                vec![],
+                0,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let must_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let filter_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "brown".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let should_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "sad".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let must_not_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "lazy".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query = BooleanQuery::build(
+                vec![Box::new(must_query)],
+                vec![Box::new(should_query)],
+                vec![Box::new(filter_query)],
+                vec![Box::new(must_not_query)],
+                0,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 4);
+            assert_eq!(top_docs.score_docs()[1].doc_id(), 3);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let boolean_weight = boolean_query.create_weight(&index_searcher, true).unwrap();
+            println!("term_weight = {}", boolean_weight);
+            for reader in reader.leaves() {
+                let explanation = boolean_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+                let explanation = boolean_weight.explain(&reader, 4).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = boolean_weight.query_type();
+            assert_eq!(query_type, "boolean");
+            let needs_scores = boolean_weight.needs_scores();
+            assert_eq!(needs_scores, true);
+        }
+
+        {
+            let must_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let should_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "sad".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let should_query1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "blue".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let must_not_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "lazy".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let must_not_query1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "cat".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query = BooleanQuery::build(
+                vec![Box::new(must_query)],
+                vec![Box::new(should_query), Box::new(should_query1)],
+                vec![],
+                vec![Box::new(must_not_query), Box::new(must_not_query1)],
+                0,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 4);
+            assert_eq!(top_docs.score_docs()[1].doc_id(), 3);
+        }
+
+        {
+            let must_not_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query =
+                BooleanQuery::build(vec![], vec![], vec![], vec![Box::new(must_not_query)], 0)
+                    .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 1);
+        }
+
+        {
+            let must_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "happy".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query =
+                BooleanQuery::build(vec![Box::new(must_query)], vec![], vec![], vec![], 0).unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 3);
+        }
+
+        {
+            let filter_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query =
+                BooleanQuery::build(vec![], vec![], vec![Box::new(filter_query)], vec![], 0)
+                    .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 4);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 0);
+            assert_eq!(top_docs.score_docs()[1].doc_id(), 2);
+            assert_eq!(top_docs.score_docs()[2].doc_id(), 3);
+            assert_eq!(top_docs.score_docs()[3].doc_id(), 4);
+        }
+
+        {
+            let should_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "cat".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let should_query1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "lazy".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query = BooleanQuery::build(
+                vec![],
+                vec![Box::new(should_query), Box::new(should_query1)],
+                vec![],
+                vec![],
+                2,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 1);
+            assert_eq!(top_docs.score_docs()[1].doc_id(), 0);
+        }
+
+        {
+            let should_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "cat".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let should_query1: TermQuery = TermQuery::new(
+                Term::new("title".into(), "lazy".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let must_not_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query = BooleanQuery::build(
+                vec![],
+                vec![Box::new(should_query), Box::new(should_query1)],
+                vec![],
+                vec![Box::new(must_not_query)],
+                2,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 1);
+        }
+
+        {
+            let must_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "cat".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let should_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "sleepy".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let boolean_query = BooleanQuery::build(
+                vec![Box::new(must_query)],
+                vec![Box::new(should_query)],
+                vec![],
+                vec![],
+                2,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*boolean_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 1);
+            assert_eq!(top_docs.score_docs()[1].doc_id(), 0);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

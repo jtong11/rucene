@@ -32,7 +32,7 @@ use error::{ErrorKind, Result};
 use core::codec::PostingIterator;
 use core::search::query::spans::span::term_keys;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::binary_heap::BinaryHeap;
 use std::fmt;
 use std::mem::MaybeUninit;
 use std::ptr;
@@ -133,9 +133,9 @@ impl SpanNearQuery {
             ctx1
         } else {
             let mut ctx = KeyedContext::default();
-            let w = ctx1.map_or(0f32, |v| v.get_float(BM25_SIMILARITY_IDF).unwrap_or(0f32))
-                + ctx2.map_or(0f32, |v| v.get_float(BM25_SIMILARITY_IDF).unwrap_or(0f32));
-            ctx.set_float(BM25_SIMILARITY_IDF, w);
+            let w = ctx1.map_or(0f64, |v| v.get_double(BM25_SIMILARITY_IDF).unwrap_or(0f64))
+                + ctx2.map_or(0f64, |v| v.get_double(BM25_SIMILARITY_IDF).unwrap_or(0f64));
+            ctx.set_double(BM25_SIMILARITY_IDF, w);
             Some(ctx)
         }
     }
@@ -298,11 +298,11 @@ impl<C: Codec> Weight<C> for SpanNearWeight<C> {
         SPAN_NEAR_QUERY
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.do_normalize(norm, boost)
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.do_value_for_normalization()
     }
 
@@ -395,7 +395,7 @@ impl<P: PostingIterator> NearSpansUnordered<P> {
         let queue = &mut self.span_position_queue;
         for cell in &mut self.sub_span_cells {
             debug_assert_eq!(cell.start_position(), -1);
-            cell.next_start_position()?;
+            cell.next_start_position();
             debug_assert_ne!(cell.start_position(), NO_MORE_POSITIONS);
             let ele = SpansCellElement::new(cell);
             queue.push(ele);
@@ -418,42 +418,42 @@ impl<P: PostingIterator> NearSpansUnordered<P> {
 
 impl<P: PostingIterator> ConjunctionSpans<P> for NearSpansUnordered<P> {
     fn conjunction_span_base(&self) -> &ConjunctionSpanBase<P> {
-        unsafe { self.conjunction_span.get_ref() }
+        unsafe { &*self.conjunction_span.as_ptr() }
     }
 
     fn conjunction_span_base_mut(&mut self) -> &mut ConjunctionSpanBase<P> {
-        unsafe { self.conjunction_span.get_mut() }
+        unsafe { &mut *self.conjunction_span.as_mut_ptr() }
     }
 
-    fn two_phase_current_doc_matches(&mut self) -> Result<bool> {
+    fn two_phase_current_doc_matches(&mut self) -> bool {
         // at doc with all sub_spans
-        self.sub_span_cells_to_positions_queue()?;
+        if let Err(_e) = self.sub_span_cells_to_positions_queue() {
+            return false;
+        }
+
         loop {
             if self.at_match() {
-                unsafe {
-                    self.conjunction_span.get_mut().first_in_current_doc = true;
-                    self.conjunction_span.get_mut().one_exhausted_in_current_doc = false;
-                }
-                return Ok(true);
+                self.conjunction_span_base_mut().first_in_current_doc = true;
+                self.conjunction_span_base_mut()
+                    .one_exhausted_in_current_doc = false;
+                return true;
             }
             let mut min_cell = self.span_position_queue.peek_mut().unwrap();
             debug_assert_ne!(min_cell.spans_mut().start_position(), NO_MORE_POSITIONS);
-            let next = min_cell.spans_mut().next_start_position()?;
+            let next = min_cell.spans_mut().next_start_position();
             // exhausted a sub_span in current doc
             if next == NO_MORE_POSITIONS {
-                return Ok(false);
+                return false;
             }
         }
     }
 }
 
 impl<P: PostingIterator> Spans for NearSpansUnordered<P> {
-    fn next_start_position(&mut self) -> Result<i32> {
-        unsafe {
-            if self.conjunction_span.get_ref().first_in_current_doc {
-                self.conjunction_span.get_mut().first_in_current_doc = false;
-                return Ok(self.min_cell().start_position());
-            }
+    fn next_start_position(&mut self) -> i32 {
+        if self.conjunction_span_base().first_in_current_doc {
+            self.conjunction_span_base_mut().first_in_current_doc = false;
+            return self.min_cell().start_position();
         }
         // initially at current doc
         while self.min_cell().start_position() == -1 {
@@ -461,7 +461,7 @@ impl<P: PostingIterator> Spans for NearSpansUnordered<P> {
                 .peek_mut()
                 .unwrap()
                 .spans_mut()
-                .next_start_position()?;
+                .next_start_position();
         }
 
         debug_assert_ne!(self.min_cell().start_position(), NO_MORE_POSITIONS);
@@ -471,41 +471,36 @@ impl<P: PostingIterator> Spans for NearSpansUnordered<P> {
                 .peek_mut()
                 .unwrap()
                 .spans_mut()
-                .next_start_position()?
+                .next_start_position()
                 == NO_MORE_POSITIONS
             {
-                unsafe {
-                    self.conjunction_span.get_mut().one_exhausted_in_current_doc = true;
-                }
-                return Ok(NO_MORE_POSITIONS);
+                self.conjunction_span_base_mut()
+                    .one_exhausted_in_current_doc = true;
+                return NO_MORE_POSITIONS;
             }
             if self.at_match() {
-                return Ok(self.min_cell().start_position());
+                return self.min_cell().start_position();
             }
         }
     }
 
     fn start_position(&self) -> i32 {
-        unsafe {
-            if self.conjunction_span.get_ref().first_in_current_doc {
-                -1
-            } else if self.conjunction_span.get_ref().one_exhausted_in_current_doc {
-                NO_MORE_POSITIONS
-            } else {
-                self.min_cell().start_position()
-            }
+        if self.conjunction_span_base().first_in_current_doc {
+            -1
+        } else if self.conjunction_span_base().one_exhausted_in_current_doc {
+            NO_MORE_POSITIONS
+        } else {
+            self.min_cell().start_position()
         }
     }
 
     fn end_position(&self) -> i32 {
-        unsafe {
-            if self.conjunction_span.get_ref().first_in_current_doc {
-                -1
-            } else if self.conjunction_span.get_ref().one_exhausted_in_current_doc {
-                NO_MORE_POSITIONS
-            } else {
-                self.sub_span_cells[self.max_end_position_cell_idx].end_position()
-            }
+        if self.conjunction_span_base().first_in_current_doc {
+            -1
+        } else if self.conjunction_span_base().one_exhausted_in_current_doc {
+            NO_MORE_POSITIONS
+        } else {
+            self.sub_span_cells[self.max_end_position_cell_idx].end_position()
         }
     }
 
@@ -521,9 +516,18 @@ impl<P: PostingIterator> Spans for NearSpansUnordered<P> {
         Ok(())
     }
 
-    fn positions_cost(&self) -> f32 {
+    // FIXME: should use real cost
+    fn positions_cost(&self) -> f64 {
         // support_two_phase always return `true`
-        unreachable!()
+        1.0
+    }
+
+    fn matches(&mut self) -> bool {
+        self.two_phase_current_doc_matches()
+    }
+
+    fn support_two_phase(&self) -> bool {
+        true
     }
 }
 
@@ -578,13 +582,13 @@ impl<P: PostingIterator> SpansCell<P> {
 }
 
 impl<P: PostingIterator> Spans for SpansCell<P> {
-    fn next_start_position(&mut self) -> Result<i32> {
-        let res = self.spans.next_start_position()?;
+    fn next_start_position(&mut self) -> i32 {
+        let res = self.spans.next_start_position();
         if res != NO_MORE_POSITIONS {
             self.adjust_length();
         }
         self.adjust_max();
-        Ok(res)
+        res
     }
 
     fn start_position(&self) -> i32 {
@@ -603,47 +607,35 @@ impl<P: PostingIterator> Spans for SpansCell<P> {
         self.spans.collect(collector)
     }
 
-    fn positions_cost(&self) -> f32 {
+    fn positions_cost(&self) -> f64 {
         // support_two_phase always return `true`
         self.spans.positions_cost()
     }
-}
 
-impl<P: PostingIterator> DocIterator for SpansCell<P> {
-    fn doc_id(&self) -> i32 {
-        self.spans.doc_id()
-    }
-
-    fn next(&mut self) -> Result<i32> {
-        self.spans.next()
-    }
-
-    fn advance(&mut self, target: i32) -> Result<i32> {
-        self.spans.advance(target)
-    }
-
-    fn cost(&self) -> usize {
-        self.spans.cost()
-    }
-
-    fn matches(&mut self) -> Result<bool> {
+    fn matches(&mut self) -> bool {
         self.spans.matches()
-    }
-
-    fn match_cost(&self) -> f32 {
-        self.spans.match_cost()
     }
 
     fn support_two_phase(&self) -> bool {
         self.spans.support_two_phase()
     }
+}
 
-    fn approximate_next(&mut self) -> Result<DocId> {
-        self.spans.approximate_next()
+impl<P: PostingIterator> DocIterator for SpansCell<P> {
+    fn doc_id(&self) -> DocId {
+        self.spans.doc_id()
     }
 
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        self.spans.approximate_advance(target)
+    fn next(&mut self) -> DocId {
+        self.spans.next()
+    }
+
+    fn advance(&mut self, target: DocId) -> DocId {
+        self.spans.advance(target)
+    }
+
+    fn cost(&self) -> usize {
+        self.spans.cost()
     }
 }
 
@@ -756,7 +748,7 @@ impl<P: PostingIterator> NearSpansOrdered<P> {
     // Return true when the subSpans could be ordered in this way,
     // otherwise at least one is exhausted in the current doc.
     //
-    fn stretch_to_order(&mut self) -> Result<bool> {
+    fn stretch_to_order(&mut self) -> bool {
         self.match_start = self.sub_spans[0].start_position();
         debug_assert_ne!(self.sub_spans[0].start_position(), NO_MORE_POSITIONS);
         debug_assert_ne!(self.sub_spans[0].end_position(), NO_MORE_POSITIONS);
@@ -765,14 +757,14 @@ impl<P: PostingIterator> NearSpansOrdered<P> {
             debug_assert_ne!(self.sub_spans[i].start_position(), NO_MORE_POSITIONS);
             debug_assert_ne!(self.sub_spans[i].end_position(), NO_MORE_POSITIONS);
             let prev_end_position = self.sub_spans[i - 1].end_position();
-            if self.sub_spans[i].advance_position(prev_end_position)? == NO_MORE_POSITIONS {
+            if self.sub_spans[i].advance_position(prev_end_position) == NO_MORE_POSITIONS {
                 self.conjunction_span.one_exhausted_in_current_doc = true;
-                return Ok(false);
+                return false;
             }
             self.match_width += self.sub_spans[i].start_position() - prev_end_position;
         }
         self.match_end = self.sub_spans[self.sub_spans.len() - 1].end_position();
-        Ok(true)
+        true
     }
 }
 
@@ -785,38 +777,38 @@ impl<P: PostingIterator> ConjunctionSpans<P> for NearSpansOrdered<P> {
         &mut self.conjunction_span
     }
 
-    fn two_phase_current_doc_matches(&mut self) -> Result<bool> {
+    fn two_phase_current_doc_matches(&mut self) -> bool {
         debug_assert!(self.unpositioned());
         self.conjunction_span.one_exhausted_in_current_doc = false;
-        while (self.sub_spans[0].next_start_position()? != NO_MORE_POSITIONS)
+        while (self.sub_spans[0].next_start_position() != NO_MORE_POSITIONS)
             && !self.conjunction_span.one_exhausted_in_current_doc
         {
-            if self.stretch_to_order()? && self.match_width <= self.allowed_slop {
+            if self.stretch_to_order() && self.match_width <= self.allowed_slop {
                 self.conjunction_span.first_in_current_doc = true;
-                return Ok(true);
+                return true;
             }
         }
-        Ok(false)
+        false
     }
 }
 
 impl<P: PostingIterator> Spans for NearSpansOrdered<P> {
-    fn next_start_position(&mut self) -> Result<i32> {
+    fn next_start_position(&mut self) -> i32 {
         if self.conjunction_span.first_in_current_doc {
             self.conjunction_span.first_in_current_doc = false;
-            return Ok(self.match_start);
+            return self.match_start;
         }
         self.conjunction_span.one_exhausted_in_current_doc = false;
-        while self.sub_spans[0].next_start_position()? != NO_MORE_POSITIONS
+        while self.sub_spans[0].next_start_position() != NO_MORE_POSITIONS
             && !self.conjunction_span.one_exhausted_in_current_doc
         {
-            if self.stretch_to_order()? && (self.match_width <= self.allowed_slop) {
-                return Ok(self.match_start);
+            if self.stretch_to_order() && (self.match_width <= self.allowed_slop) {
+                return self.match_start;
             }
         }
         self.match_start = NO_MORE_POSITIONS;
         self.match_end = NO_MORE_POSITIONS;
-        Ok(NO_MORE_POSITIONS)
+        NO_MORE_POSITIONS
     }
 
     fn start_position(&self) -> i32 {
@@ -846,8 +838,17 @@ impl<P: PostingIterator> Spans for NearSpansOrdered<P> {
         Ok(())
     }
 
-    fn positions_cost(&self) -> f32 {
-        unreachable!()
+    // FIXME: should use real cost
+    fn positions_cost(&self) -> f64 {
+        1.0
+    }
+
+    fn matches(&mut self) -> bool {
+        self.two_phase_current_doc_matches()
+    }
+
+    fn support_two_phase(&self) -> bool {
+        true
     }
 }
 
@@ -963,13 +964,13 @@ impl<C: Codec> Weight<C> for SpanGapWeight<C> {
         SPAN_GAP_QUERY
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         if let Some(ref mut sim_weight) = self.sim_weight {
             sim_weight.normalize(norm, boost)
         }
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         if let Some(ref sim_weight) = self.sim_weight {
             sim_weight.get_value_for_normalization()
         } else {
@@ -1013,9 +1014,9 @@ impl GapSpans {
 }
 
 impl Spans for GapSpans {
-    fn next_start_position(&mut self) -> Result<i32> {
+    fn next_start_position(&mut self) -> i32 {
         self.pos += 1;
-        Ok(self.pos)
+        self.pos
     }
 
     fn start_position(&self) -> i32 {
@@ -1034,13 +1035,13 @@ impl Spans for GapSpans {
         Ok(())
     }
 
-    fn positions_cost(&self) -> f32 {
+    fn positions_cost(&self) -> f64 {
         0.0
     }
 
-    fn advance_position(&mut self, position: i32) -> Result<i32> {
+    fn advance_position(&mut self, position: i32) -> i32 {
         self.skip_to_position(position);
-        Ok(self.pos)
+        self.pos
     }
 }
 
@@ -1049,19 +1050,313 @@ impl DocIterator for GapSpans {
         self.doc
     }
 
-    fn next(&mut self) -> Result<i32> {
+    fn next(&mut self) -> i32 {
         self.pos = -1;
         self.doc += 1;
-        Ok(self.doc)
+        self.doc
     }
 
-    fn advance(&mut self, target: i32) -> Result<i32> {
+    fn advance(&mut self, target: i32) -> i32 {
         self.pos = -1;
         self.doc = target;
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions, Term};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::search::query::spans::{SpanBoostQuery, SpanBoostQueryEnum, SpanTermQuery};
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_span_near_query() {
+        // create index directory
+        let dir_name = "/tmp/span_near_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick red fox jumps over the sleepy cat";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                6,
+                false,
+            )
+            .unwrap();
+            println!("span_near_query = {}", span_near_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_near_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                5,
+                false,
+            )
+            .unwrap();
+            println!("span_near_query = {}", span_near_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_near_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                100,
+                true,
+            )
+            .unwrap();
+            println!("span_near_query = {}", span_near_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_near_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "dog".as_bytes().to_vec()), None);
+
+            let span_near_query = SpanNearQuery::new(
+                vec![
+                    SpanQueryEnum::Term(span_term_query1),
+                    SpanQueryEnum::Term(span_term_query2),
+                ],
+                6,
+                true,
+            )
+            .unwrap();
+            println!("span_near_query = {}", span_near_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_near_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "fox".as_bytes().to_vec()), None);
+
+            let span_near_query_builder = SpanNearQueryBuilder::new("title".into(), true);
+
+            let span_near_query_builder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Term(span_term_query1))
+                .unwrap();
+            let span_near_query_builder = span_near_query_builder.add_gap(2).unwrap();
+            let span_near_query_builder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Term(span_term_query2))
+                .unwrap();
+            let span_near_query = span_near_query_builder.build();
+            println!("span_near_query = {}", span_near_query);
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_near_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "fox".as_bytes().to_vec()), None);
+
+            let span_near_query_builder = SpanNearQueryBuilder::new("title".into(), true);
+
+            let span_near_query_builder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Term(span_term_query1))
+                .unwrap();
+            let span_near_query_builder = span_near_query_builder.add_gap(1).unwrap();
+            let span_near_query_builder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Term(span_term_query2))
+                .unwrap();
+            let span_near_query = span_near_query_builder.build();
+            println!("span_near_query = {}", span_near_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_near_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+        }
+
+        {
+            let span_term_query1 =
+                SpanTermQuery::new(Term::new("title".into(), "quick".as_bytes().to_vec()), None);
+
+            let span_term_query2 =
+                SpanTermQuery::new(Term::new("title".into(), "fox".as_bytes().to_vec()), None);
+
+            let span_gap_query: SpanGapQuery = SpanGapQuery::new("title".into(), 1);
+
+            let span_boost_query: SpanBoostQuery =
+                SpanBoostQuery::new(SpanBoostQueryEnum::Gap(span_gap_query), 2.0f64);
+
+            let span_near_query_builder = SpanNearQueryBuilder::new("title".into(), true);
+
+            let span_near_query_builder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Term(span_term_query1))
+                .unwrap();
+            let span_near_query_builder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Boost(span_boost_query))
+                .unwrap();
+            let span_near_query_builder = span_near_query_builder
+                .add_clause(SpanQueryEnum::Term(span_term_query2))
+                .unwrap();
+            let span_near_query = span_near_query_builder.build();
+            println!("span_near_query = {}", span_near_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_near_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

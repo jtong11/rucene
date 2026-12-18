@@ -14,7 +14,6 @@
 use core::search::scorer::Scorer;
 use core::search::{DocIterator, NO_MORE_DOCS};
 use core::util::DocId;
-use error::Result;
 
 /// Scorer for conjunctions, sets of queries, all of which are required.
 pub struct ConjunctionScorer<T: Scorer> {
@@ -41,7 +40,7 @@ impl<T: Scorer> ConjunctionScorer<T> {
         }
     }
 
-    fn skip_to_approx(&mut self, target: DocId) -> Result<DocId> {
+    fn skip_to_approx(&mut self, target: DocId) -> DocId {
         let mut doc = target;
 
         'advanceHead: loop {
@@ -50,17 +49,17 @@ impl<T: Scorer> ConjunctionScorer<T> {
             // find agreement between the two iterators with the lower costs
             // we special case them because they do not need the
             // 'other.doc_id() < target' check that the 'others' iterators need
-            let next2 = self.lead2.approximate_advance(doc)?;
+            let next2 = self.lead2.advance(doc);
 
             if next2 != doc {
-                doc = self.lead1.approximate_advance(next2)?;
+                doc = self.lead1.advance(next2);
                 if next2 != doc {
                     continue;
                 }
             }
 
             if doc == NO_MORE_DOCS {
-                return Ok(doc);
+                return doc;
             }
 
             // then find agreement with other iterators
@@ -68,30 +67,30 @@ impl<T: Scorer> ConjunctionScorer<T> {
                 // other.doc may already be equal to doc if we "continued advanceHead"
                 // on the previous iteration and the advance on the lead scorer exactly matched.
                 if other.doc_id() < doc {
-                    let next = other.approximate_advance(doc)?;
+                    let next = other.advance(doc);
 
                     if next > doc {
                         // iterator beyond the current doc - advance lead
                         // and continue to the new highest doc.
-                        doc = self.lead1.approximate_advance(next)?;
+                        doc = self.lead1.advance(next);
                         continue 'advanceHead;
                     }
                 }
             }
-            return Ok(doc);
+            return doc;
         }
     }
 }
 
 impl<T: Scorer> Scorer for ConjunctionScorer<T> {
-    fn score(&mut self) -> Result<f32> {
-        let mut score: f32 = self.lead1.score()?;
-        score += self.lead2.score()?;
+    fn score(&mut self) -> f64 {
+        let mut score: f64 = self.lead1.score();
+        score += self.lead2.score();
         for scorer in &mut self.others {
-            score += scorer.score()?;
+            score += scorer.score();
         }
 
-        Ok(score)
+        score
     }
 }
 
@@ -100,30 +99,18 @@ impl<T: Scorer> DocIterator for ConjunctionScorer<T> {
         self.lead1.doc_id()
     }
 
-    fn next(&mut self) -> Result<DocId> {
-        self.approximate_next()
+    fn next(&mut self) -> DocId {
+        let doc = self.lead1.next();
+        self.skip_to_approx(doc)
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
-        self.approximate_advance(target)
+    fn advance(&mut self, target: DocId) -> DocId {
+        let doc = self.lead1.advance(target);
+        self.skip_to_approx(doc)
     }
 
     fn cost(&self) -> usize {
         self.lead1.cost()
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        Ok(true)
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        let doc = self.lead1.approximate_next()?;
-        self.skip_to_approx(doc)
-    }
-
-    fn approximate_advance(&mut self, target: DocId) -> Result<DocId> {
-        let doc = self.lead1.approximate_advance(target)?;
-        self.skip_to_approx(doc)
     }
 }
 
@@ -137,39 +124,39 @@ mod tests {
         let mut it = MockDocIterator::new(vec![1, 2, 3, 4, 5]);
 
         assert_eq!(it.doc_id(), -1);
-        assert_eq!(it.next().unwrap(), 1);
+        assert_eq!(it.next(), 1);
         assert_eq!(it.doc_id(), 1);
 
-        assert_eq!(it.next().unwrap(), 2);
+        assert_eq!(it.next(), 2);
         assert_eq!(it.doc_id(), 2);
 
-        assert_eq!(it.next().unwrap(), 3);
+        assert_eq!(it.next(), 3);
         assert_eq!(it.doc_id(), 3);
 
-        assert_eq!(it.next().unwrap(), 4);
+        assert_eq!(it.next(), 4);
         assert_eq!(it.doc_id(), 4);
 
-        assert_eq!(it.next().unwrap(), 5);
+        assert_eq!(it.next(), 5);
         assert_eq!(it.doc_id(), 5);
 
-        assert_eq!(it.next().unwrap(), NO_MORE_DOCS);
+        assert_eq!(it.next(), NO_MORE_DOCS);
         assert_eq!(it.doc_id(), NO_MORE_DOCS);
 
         it = MockDocIterator::new(vec![1, 2, 3, 4, 5]);
-        assert_eq!(it.advance(4).unwrap(), 4);
+        assert_eq!(it.advance(4), 4);
     }
 
     #[test]
     fn test_conjunction_iterator_next() {
         let mut iterator = create_conjunction_scorer();
 
-        assert_eq!(iterator.next().unwrap(), 2);
+        assert_eq!(iterator.next(), 2);
         assert_eq!(iterator.doc_id(), 2);
 
-        assert_eq!(iterator.next().unwrap(), 5);
+        assert_eq!(iterator.next(), 5);
         assert_eq!(iterator.doc_id(), 5);
 
-        assert_eq!(iterator.next().unwrap(), NO_MORE_DOCS);
+        assert_eq!(iterator.next(), NO_MORE_DOCS);
         assert_eq!(iterator.doc_id(), NO_MORE_DOCS);
     }
 
@@ -177,20 +164,20 @@ mod tests {
     fn test_conjunction_iterator_advance() {
         {
             let mut iterator = create_conjunction_scorer();
-            assert!(!iterator.support_two_phase());
-            assert_eq!(iterator.advance(1).unwrap(), 2);
+            // assert!(!iterator.support_two_phase());
+            assert_eq!(iterator.advance(1), 2);
             assert_eq!(iterator.doc_id(), 2);
         }
 
         {
             let mut iterator = create_conjunction_scorer();
-            assert_eq!(iterator.advance(2).unwrap(), 2);
+            assert_eq!(iterator.advance(2), 2);
             assert_eq!(iterator.doc_id(), 2);
 
-            assert_eq!(iterator.advance(5).unwrap(), 5);
+            assert_eq!(iterator.advance(5), 5);
             assert_eq!(iterator.doc_id(), 5);
 
-            assert_eq!(iterator.advance(7).unwrap(), NO_MORE_DOCS);
+            assert_eq!(iterator.advance(7), NO_MORE_DOCS);
             assert_eq!(iterator.doc_id(), NO_MORE_DOCS);
         }
     }
@@ -199,17 +186,17 @@ mod tests {
     fn test_conjunction_scorer() {
         let mut scorer = create_conjunction_scorer();
         assert_eq!(scorer.doc_id(), -1);
-        assert!((scorer.score().unwrap() + 3.0) < ::std::f32::EPSILON);
+        assert!((scorer.score() + 3.0) < ::std::f64::EPSILON);
 
-        scorer.next().unwrap();
+        scorer.next();
         assert_eq!(scorer.doc_id(), 2);
-        assert!((scorer.score().unwrap() - 6.0) < ::std::f32::EPSILON);
+        assert!((scorer.score() - 6.0) < ::std::f64::EPSILON);
 
-        scorer.next().unwrap();
+        scorer.next();
         assert_eq!(scorer.doc_id(), 5);
-        assert!((scorer.score().unwrap() - 15.0) < ::std::f32::EPSILON);
+        assert!((scorer.score() - 15.0) < ::std::f64::EPSILON);
 
-        scorer.next().unwrap();
+        scorer.next();
         assert_eq!(scorer.doc_id(), NO_MORE_DOCS);
     }
 

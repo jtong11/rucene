@@ -46,19 +46,20 @@ pub mod tests {
     use core::util::external::Deferred;
     use core::util::*;
     use error::Result;
-    use std::sync::Arc;
+    use std::mem;
+    use std::sync::{Arc, Mutex};
 
     pub struct MockNumericValues {
-        num: HashMap<i32, u8>,
+        pub num: HashMap<i32, u8>,
     }
 
     impl Default for MockNumericValues {
         fn default() -> MockNumericValues {
             let mut num = HashMap::<i32, u8>::new();
 
-            let norm_value = BM25Similarity::encode_norm_value(1f32, 120);
+            let norm_value = BM25Similarity::encode_norm_value(1f64, 120);
             num.insert(1, norm_value);
-            let norm_value = BM25Similarity::encode_norm_value(1f32, 1000);
+            let norm_value = BM25Similarity::encode_norm_value(1f64, 1000);
             num.insert(2, norm_value);
             MockNumericValues { num }
         }
@@ -98,6 +99,8 @@ pub mod tests {
         max_doc: DocId,
         live_docs: BitsRef,
         field_infos: FieldInfos,
+        core_cache_key: String,
+        pub core_dropped_listeners: Mutex<Vec<Deferred>>,
     }
 
     impl MockLeafReader {
@@ -139,6 +142,8 @@ pub mod tests {
                 max_doc,
                 live_docs: Arc::new(MatchAllBits::new(0usize)),
                 field_infos: FieldInfos::new(infos).unwrap(),
+                core_cache_key: format!("Mock@{}", id2str(&random_id())),
+                core_dropped_listeners: Mutex::new(vec![]),
             }
         }
     }
@@ -174,6 +179,10 @@ pub mod tests {
 
         fn live_docs(&self) -> BitsRef {
             Arc::clone(&self.live_docs)
+        }
+
+        fn live_docs_fixed(&self) -> Option<Arc<FixedBitSet>> {
+            None
         }
 
         fn field_info(&self, _field: &str) -> Option<&FieldInfo> {
@@ -223,6 +232,16 @@ pub mod tests {
             Ok(Some(Box::new(MockNumericValues::default())))
         }
 
+        fn norm_cache(&self, _field: &str) -> Option<Arc<Vec<u8>>> {
+            let norms = MockNumericValues::default();
+            let mut cache = vec![0; 10];
+            for (k, v) in norms.num.iter() {
+                cache[*k as usize] = *v;
+            }
+
+            Some(Arc::new(cache))
+        }
+
         fn get_docs_with_field(&self, _field: &str) -> Result<Box<dyn BitsMut>> {
             Ok(Box::new(MockBits::default()))
         }
@@ -238,7 +257,8 @@ pub mod tests {
         // This key must not have equals()/hashCode() methods, so &quot;equals&quot; means
         // &quot;identical&quot;.
         fn core_cache_key(&self) -> &str {
-            unimplemented!()
+            // unimplemented!()
+            &self.core_cache_key
         }
 
         /// Returns null if this leaf is unsorted, or the `Sort` that it was sorted by
@@ -247,8 +267,10 @@ pub mod tests {
         }
 
         /// Expert: adds a CoreClosedListener to this reader's shared core
-        fn add_core_drop_listener(&self, _listener: Deferred) {
-            unimplemented!()
+        fn add_core_drop_listener(&self, listener: Deferred) {
+            // unimplemented!()
+            let mut guard = self.core_dropped_listeners.lock().unwrap();
+            guard.push(listener);
         }
 
         // TODO, currently we don't provide remove listener method
@@ -283,6 +305,16 @@ pub mod tests {
     impl AsRef<SearchLeafReader<TestCodec>> for MockLeafReader {
         fn as_ref(&self) -> &SearchLeafReader<TestCodec> {
             self
+        }
+    }
+
+    impl Drop for MockLeafReader {
+        fn drop(&mut self) {
+            let mut listeners_guard = self.core_dropped_listeners.lock().unwrap();
+            let listeners = mem::replace(&mut *listeners_guard, Vec::with_capacity(0));
+            for listener in listeners {
+                listener.call();
+            }
         }
     }
 

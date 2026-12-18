@@ -22,9 +22,9 @@ use std::fmt;
 #[derive(Debug)]
 pub struct Field {
     field_name: String,
-    field_type: FieldType,
+    pub field_type: FieldType,
     field_data: Option<VariantValue>,
-    boost: f32,
+    boost: f64,
     token_stream: Option<Box<dyn TokenStream>>,
 }
 
@@ -59,7 +59,7 @@ impl Field {
             field_type,
             field_name,
             field_data,
-            boost: 1.0_f32,
+            boost: 1.0_f64,
             token_stream,
         }
     }
@@ -75,7 +75,7 @@ impl Field {
         }
     }
 
-    pub fn set_boost(&mut self, boost: f32) {
+    pub fn set_boost(&mut self, boost: f64) {
         self.boost = boost;
     }
 
@@ -93,7 +93,7 @@ impl Fieldable for Field {
         &self.field_type
     }
 
-    fn boost(&self) -> f32 {
+    fn boost(&self) -> f64 {
         self.boost
     }
 
@@ -163,7 +163,7 @@ impl Clone for Field {
 pub trait Fieldable {
     fn name(&self) -> &str;
     fn field_type(&self) -> &FieldType;
-    fn boost(&self) -> f32;
+    fn boost(&self) -> f64;
     fn field_data(&self) -> Option<&VariantValue>;
     fn token_stream(&mut self) -> Result<Box<dyn TokenStream>>;
     fn binary_value(&self) -> Option<&[u8]>;
@@ -178,7 +178,7 @@ impl<T: Fieldable + ?Sized> Fieldable for Box<T> {
     fn field_type(&self) -> &FieldType {
         (**self).field_type()
     }
-    fn boost(&self) -> f32 {
+    fn boost(&self) -> f64 {
         (**self).boost()
     }
     fn field_data(&self) -> Option<&VariantValue> {

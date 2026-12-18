@@ -265,7 +265,7 @@ impl<D: Directory, C: Codec> SegmentInfo<D, C> {
         Ok(())
     }
 
-    fn named_for_this_segment(&self, file: &str) -> String {
+    pub fn named_for_this_segment(&self, file: &str) -> String {
         let mut name = self.name.clone();
         name.push_str(strip_segment_name(file));
         name

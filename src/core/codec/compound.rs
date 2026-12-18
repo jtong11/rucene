@@ -12,7 +12,6 @@
 // limitations under the License.
 
 use error::{ErrorKind, Result};
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -272,7 +271,7 @@ impl<D: Directory> Directory for Lucene50CompoundReader<D> {
     }
 
     fn create_output(&self, _name: &str, _ctx: &IOContext) -> Result<Self::IndexOutput> {
-        unimplemented!()
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 
     fn open_input(&self, name: &str, _context: &IOContext) -> Result<Box<dyn IndexInput>> {
@@ -296,15 +295,15 @@ impl<D: Directory> Directory for Lucene50CompoundReader<D> {
         _suffix: &str,
         _ctx: &IOContext,
     ) -> Result<Self::TempOutput> {
-        unimplemented!();
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 
     fn delete_file(&self, _name: &str) -> Result<()> {
-        unimplemented!();
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 
     fn sync(&self, _name: &HashSet<String>) -> Result<()> {
-        bail!(ErrorKind::UnsupportedOperation(Cow::Borrowed("")))
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 
     fn sync_meta_data(&self) -> Result<()> {
@@ -312,7 +311,7 @@ impl<D: Directory> Directory for Lucene50CompoundReader<D> {
     }
 
     fn rename(&self, _source: &str, _dest: &str) -> Result<()> {
-        unimplemented!()
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 }
 

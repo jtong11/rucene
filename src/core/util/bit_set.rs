@@ -96,7 +96,7 @@ pub trait BitSet: ImmutableBitSet {
     fn or(&mut self, iter: &mut dyn DocIterator) -> Result<()> {
         self.assert_unpositioned(iter)?;
         loop {
-            let doc = iter.next()?;
+            let doc = iter.next();
             if doc == NO_MORE_DOCS {
                 break;
             }

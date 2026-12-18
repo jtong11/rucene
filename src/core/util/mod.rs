@@ -114,6 +114,10 @@ mod disi;
 
 pub use self::disi::*;
 
+mod tiny_set;
+
+pub use self::tiny_set::*;
+
 use std::ops::Deref;
 
 use core::codec::doc_values::NumericDocValues;

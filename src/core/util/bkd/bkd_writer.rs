@@ -29,9 +29,8 @@ use core::util::sorter::{check_range, MSBRadixSorter, MSBSorter, Sorter};
 use core::util::string_util::bytes_subtract;
 use core::util::DocId;
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::binary_heap::BinaryHeap;
 use std::sync::Arc;
 
 use error::{
@@ -112,10 +111,10 @@ impl<'a, D: Directory, O: IndexOutput> OneDimensionBKDWriter<'a, D, O> {
         bkd_writer: &mut BKDWriter<D>,
     ) -> Result<OneDimensionBKDWriter<'a, D, O>> {
         if bkd_writer.num_dims != 1 {
-            bail!(UnsupportedOperation(Cow::Owned(format!(
+            bail!(UnsupportedOperation(format!(
                 "num_dims must be 1 but got {}",
                 bkd_writer.num_dims
-            ))));
+            )));
         }
         if bkd_writer.point_count != 0 {
             bail!(IllegalState("cannot mix add and merge".into()));
@@ -690,10 +689,13 @@ impl<D: Directory> BKDWriter<D> {
             {
                 if let Some(mut reader) = queue.peek_mut() {
                     one_dim_writer.add(&reader.state.scratch_packed_value, reader.doc_id)?;
-
+                    let value = reader.state.scratch_packed_value.clone();
+                    let doc_id = reader.doc_id;
                     if !reader.next()? {
                         // This segment was exhausted
                         should_pop = true;
+                        reader.state.scratch_packed_value = value;
+                        reader.doc_id = doc_id;
                     }
                 } else {
                     break;
@@ -970,7 +972,7 @@ impl<D: Directory> BKDWriter<D> {
             let mut first_diff_byte_delta: i32;
             if prefix < self.bytes_per_dim {
                 first_diff_byte_delta = (split_packed_values[address + prefix] as u32 as i32)
-                    - (last_split_values[(split_dim * self.bytes_per_dim + prefix)] as u32 as i32);
+                    - (last_split_values[split_dim * self.bytes_per_dim + prefix] as u32 as i32);
                 if negative_deltas[split_dim] {
                     first_diff_byte_delta *= -1;
                 }
@@ -1981,5 +1983,171 @@ impl<D: Directory> Sorter for BKDWriterMSBIntroSorter<D> {
         } else {
             Ordering::Equal
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::codec::points::{IntersectVisitor, Relation};
+    use core::store::directory::{close_dir, open_dir, Directory};
+    use core::store::io::FSIndexOutput;
+    use core::store::IOContext;
+    use core::util::bkd::{
+        BKDReader, BKDWriter, DEFAULT_MAX_MB_SORT_IN_HEAP, DEFAULT_MAX_POINTS_IN_LEAF_NODE,
+    };
+    use core::util::{BitSet, DocId, FixedBitSet, ImmutableBitSet};
+    use error::Result;
+    use rand::random;
+    use std::sync::Arc;
+
+    pub fn int_to_sortable_bytes(value: i32, result: &mut [u8], offset: usize) {
+        // Flip the sign bit, so negative ints sort before positive ints correctly:
+        let value = ((value as u32) ^ 0x8000_0000) as i32;
+        result[offset] = (value >> 24) as u8;
+        result[offset + 1] = (value >> 16) as u8;
+        result[offset + 2] = (value >> 8) as u8;
+        result[offset + 3] = value as u8;
+    }
+
+    struct VerifyPointsVisitor {
+        point_count_seen: i64,
+        docs_seen: FixedBitSet,
+        lower_point: Vec<u8>,
+        upper_point: Vec<u8>,
+        bytes_per_dim: usize,
+        num_dims: usize,
+    }
+
+    impl VerifyPointsVisitor {
+        pub fn new(
+            max_doc: i32,
+            lower_point: Vec<u8>,
+            upper_point: Vec<u8>,
+            bytes_per_dim: usize,
+            num_dims: usize,
+        ) -> Self {
+            VerifyPointsVisitor {
+                point_count_seen: 0,
+                docs_seen: FixedBitSet::new(max_doc as usize),
+                lower_point,
+                upper_point,
+                bytes_per_dim,
+                num_dims,
+            }
+        }
+
+        pub fn get_point_count_seen(&self) -> i64 {
+            self.point_count_seen
+        }
+
+        pub fn get_doc_count_seen(&self) -> usize {
+            self.docs_seen.cardinality()
+        }
+    }
+
+    impl IntersectVisitor for VerifyPointsVisitor {
+        fn visit(&mut self, doc_id: DocId) -> Result<()> {
+            self.point_count_seen += 1;
+            self.docs_seen.set(doc_id as usize);
+            Ok(())
+        }
+
+        fn visit_by_packed_value(&mut self, doc_id: DocId, packed_value: &[u8]) -> Result<()> {
+            self.point_count_seen += 1;
+            self.docs_seen.set(doc_id as usize);
+            let bytes = self.bytes_per_dim;
+            for dim in 0..self.num_dims {
+                let offset = dim * bytes;
+                let end = offset + bytes;
+                if packed_value[offset..end] < self.lower_point[offset..end] {
+                    return Ok(());
+                }
+                if packed_value[offset..end] > self.upper_point[offset..end] {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        }
+
+        fn compare(&self, min_packed_value: &[u8], max_packed_value: &[u8]) -> Relation {
+            let mut crosses = false;
+            let bytes = self.bytes_per_dim;
+            for dim in 0..self.num_dims {
+                let offset = dim * bytes;
+                let end = offset + bytes;
+                if min_packed_value[offset..end] > self.upper_point[offset..end]
+                    || max_packed_value[offset..end] < self.lower_point[offset..end]
+                {
+                    return Relation::CellOutsideQuery;
+                }
+
+                let end = offset + bytes;
+                crosses |= min_packed_value[offset..end] < self.lower_point[offset..end]
+                    || max_packed_value[offset..end] > self.upper_point[offset..end];
+            }
+
+            if crosses {
+                Relation::CellCrossesQuery
+            } else {
+                Relation::CellInsideQuery
+            }
+        }
+    }
+
+    #[test]
+    fn test_1b_bkd_points() {
+        let dir_name = "/tmp/test_1b_bkd_points";
+        let dir = Arc::new(open_dir(dir_name).unwrap());
+
+        let num_docs = (i32::MAX / (26 * 1024 * 32)) + 100;
+        let mut w = BKDWriter::new(
+            num_docs,
+            dir.clone(),
+            "_0",
+            1,
+            8 as usize,
+            DEFAULT_MAX_POINTS_IN_LEAF_NODE,
+            DEFAULT_MAX_MB_SORT_IN_HEAP as f64,
+            26 as i64 * num_docs as i64,
+            false,
+        )
+        .unwrap();
+
+        let mut counter = 0;
+        let mut packed_bytes: Vec<u8> = vec![0u8; 8];
+
+        for doc_id in 0..num_docs {
+            for _ in 0..26 {
+                let rd: i32 = random();
+                int_to_sortable_bytes(rd, &mut packed_bytes, 0usize);
+                int_to_sortable_bytes(counter, &mut packed_bytes, 4usize);
+                w.add(&packed_bytes, doc_id).unwrap();
+                counter += 1;
+            }
+        }
+
+        let index_fp;
+        {
+            let mut out: FSIndexOutput = dir.create_output("1d.bkd", &IOContext::Default).unwrap();
+            index_fp = w.finish(&mut out).unwrap();
+        }
+
+        {
+            let mut input = dir.open_input("1d.bkd", &IOContext::Default).unwrap();
+            input.seek(index_fp).unwrap();
+            let r = BKDReader::new(Arc::from(input.as_ref().clone().unwrap())).unwrap();
+            let mut visitor = VerifyPointsVisitor::new(
+                num_docs,
+                r.min_packed_value.clone(),
+                r.max_packed_value.clone(),
+                r.bytes_per_dim,
+                r.num_dims,
+            );
+            r.intersect(&mut visitor).unwrap();
+            assert_eq!(r.point_count, visitor.get_point_count_seen());
+            assert_eq!(r.doc_count as usize, visitor.get_doc_count_seen());
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

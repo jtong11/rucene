@@ -27,7 +27,6 @@ use error::{
     Result,
 };
 
-use core::index::merge::merge_scheduler::MAX_MERGING_COUNT;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -398,7 +397,7 @@ unsafe impl Sync for OneMergeScheduleInfo {}
 /// {@link #setMaxMergedSegmentMB}, then the policy will
 /// merge fewer segments (down to 1 at once, if that one has
 /// deletions) to keep the segment size under budget.
-///     
+///
 /// NOTE: this policy freely merges non-adjacent
 /// segments; if this is a problem, use {@link
 /// LogMergePolicy}.
@@ -649,10 +648,6 @@ impl TieredMergePolicy {
 
             let merge = OneMerge::new(segments, writer.next_merge_id())?;
             candidates.push(merge);
-
-            if candidates.len() > MAX_MERGING_COUNT {
-                break;
-            }
         }
 
         let mut spec = MergeSpecification::default();
@@ -666,9 +661,9 @@ impl TieredMergePolicy {
         }
 
         if spec.merges.is_empty() {
-            return Ok(None);
+            Ok(None)
         } else {
-            return Ok(Some(spec));
+            Ok(Some(spec))
         }
     }
 }
@@ -825,12 +820,12 @@ impl MergePolicy for TieredMergePolicy {
                                 > self.max_merged_segment_bytes as i64
                             {
                                 hit_too_large = true;
-                            // NOTE: we continue, so that we can try
-                            // "packing" smaller segments into this merge
-                            // to see if we can get closer to the max
-                            // size; this in general is not perfect since
-                            // this is really "bin packing" and we'd have
-                            // to try different permutations.
+                                // NOTE: we continue, so that we can try
+                                // "packing" smaller segments into this merge
+                                // to see if we can get closer to the max
+                                // size; this in general is not perfect since
+                                // this is really "bin packing" and we'd have
+                                // to try different permutations.
                             } else {
                                 candidate.push(info);
                                 total_after_merge_bytes += seg_bytes;

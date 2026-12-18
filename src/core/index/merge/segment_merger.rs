@@ -208,7 +208,7 @@ where
     fn merge_fields(&mut self) -> Result<i32> {
         let mut fields_writer = self.codec.stored_fields_format().fields_writer(
             Arc::clone(&self.directory),
-            self.merge_state.segment_info(),
+            self.merge_state.segment_info_mut(),
             &self.context,
         )?;
         fields_writer.merge(&mut self.merge_state)

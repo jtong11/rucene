@@ -13,13 +13,13 @@
 
 use std::cell::RefCell;
 use std::cmp::{min, Ord, Ordering};
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{binary_heap::BinaryHeap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
 use core::codec::PostingIterator;
 use core::doc::Term;
-use core::search::scorer::{two_phase_next, ConjunctionScorer, Scorer};
+use core::search::scorer::{ConjunctionScorer, Scorer};
 use core::search::similarity::SimScorer;
 use core::search::{DocIterator, NO_MORE_DOCS};
 use core::util::{BitSet, Bits, DocId, FixedBitSet, ImmutableBitSet};
@@ -33,21 +33,21 @@ pub struct PostingsIterAsScorer<T: PostingIterator> {
 unsafe impl<T: PostingIterator> Send for PostingsIterAsScorer<T> {}
 
 impl<T: PostingIterator> Scorer for PostingsIterAsScorer<T> {
-    fn score(&mut self) -> Result<f32> {
+    fn score(&mut self) -> f64 {
         unreachable!()
     }
 }
 
 impl<T: PostingIterator> DocIterator for PostingsIterAsScorer<T> {
-    fn doc_id(&self) -> i32 {
+    fn doc_id(&self) -> DocId {
         self.iterator.borrow().doc_id()
     }
 
-    fn next(&mut self) -> Result<i32> {
+    fn next(&mut self) -> DocId {
         self.iterator.borrow_mut().next()
     }
 
-    fn advance(&mut self, target: i32) -> Result<i32> {
+    fn advance(&mut self, target: DocId) -> DocId {
         self.iterator.borrow_mut().advance(target)
     }
 
@@ -122,7 +122,6 @@ impl<T: PostingIterator> PartialEq for PostingsAndFreq<T> {
 pub struct ExactPhraseScorer<T: PostingIterator> {
     freq: i32,
     needs_scores: bool,
-    match_cost: f32,
     postings: Vec<PostingsAndPosition<T>>,
     doc_scorer: Box<dyn SimScorer>,
     conjunction: ConjunctionScorer<PostingsIterAsScorer<T>>,
@@ -133,7 +132,6 @@ impl<T: PostingIterator> ExactPhraseScorer<T> {
         postings: Vec<PostingsAndFreq<T>>,
         doc_scorer: Box<dyn SimScorer>,
         needs_scores: bool,
-        match_cost: f32,
     ) -> Self {
         let mut iterators = Vec::with_capacity(postings.len());
         let mut postings_and_positions: Vec<PostingsAndPosition<T>> =
@@ -152,7 +150,6 @@ impl<T: PostingIterator> ExactPhraseScorer<T> {
         ExactPhraseScorer {
             freq: 0,
             needs_scores,
-            match_cost,
             postings: postings_and_positions,
             doc_scorer,
             conjunction,
@@ -163,24 +160,24 @@ impl<T: PostingIterator> ExactPhraseScorer<T> {
         self.freq
     }
 
-    fn advance_position(posting: &mut PostingsAndPosition<T>, target: i32) -> Result<bool> {
+    fn advance_position(posting: &mut PostingsAndPosition<T>, target: i32) -> bool {
         while posting.pos < target {
             if posting.up_to == posting.freq {
-                return Ok(false);
+                return false;
             } else {
-                posting.pos = posting.postings.borrow_mut().next_position()?;
+                posting.pos = posting.postings.borrow_mut().next_position();
                 posting.up_to += 1;
             }
         }
 
-        Ok(true)
+        true
     }
 
-    fn phrase_freq(&mut self) -> Result<i32> {
+    fn phrase_freq(&mut self) -> i32 {
         // reset state
         for pp in &mut self.postings {
-            pp.freq = pp.postings.borrow_mut().freq()?;
-            pp.pos = pp.postings.borrow_mut().next_position()?;
+            pp.freq = pp.postings.borrow_mut().freq();
+            pp.pos = pp.postings.borrow_mut().next_position();
 
             pp.up_to = 1;
         }
@@ -194,14 +191,14 @@ impl<T: PostingIterator> ExactPhraseScorer<T> {
                 let expected_pos = phrase_pos + posting.offset;
 
                 // advance up to the same position as the lead
-                if !Self::advance_position(posting, expected_pos)? {
+                if !Self::advance_position(posting, expected_pos) {
                     break 'advanceHead;
                 }
 
                 if posting.pos != expected_pos {
                     // we advanced too far
                     let target = posting.pos - posting.offset + lead.offset;
-                    if Self::advance_position(&mut lead, target)? {
+                    if Self::advance_position(&mut lead, target) {
                         continue 'advanceHead;
                     } else {
                         break 'advanceHead;
@@ -218,34 +215,38 @@ impl<T: PostingIterator> ExactPhraseScorer<T> {
                 break;
             }
 
-            lead.pos = lead.postings.borrow_mut().next_position()?;
+            lead.pos = lead.postings.borrow_mut().next_position();
             lead.up_to += 1;
         }
 
         self.postings.insert(0, lead);
         self.freq = freq;
 
-        Ok(self.freq)
+        self.freq
     }
 
-    pub fn do_next(&mut self, doc_id: DocId) -> Result<DocId> {
+    pub fn do_next(&mut self, doc_id: DocId) -> DocId {
         let mut doc = doc_id;
         loop {
             if doc == NO_MORE_DOCS {
-                return Ok(NO_MORE_DOCS);
-            } else if self.matches()? {
-                return Ok(doc);
+                return NO_MORE_DOCS;
+            } else if self.matches() {
+                return doc;
             }
 
-            doc = self.conjunction.next()?;
+            doc = self.conjunction.next();
         }
+    }
+
+    fn matches(&mut self) -> bool {
+        self.phrase_freq() > 0
     }
 }
 
 impl<T: PostingIterator> Scorer for ExactPhraseScorer<T> {
-    fn score(&mut self) -> Result<f32> {
+    fn score(&mut self) -> f64 {
         let doc_id = self.conjunction.doc_id();
-        let freq = self.freq as f32;
+        let freq = self.freq as f64;
         self.doc_scorer.score(doc_id, freq)
     }
 }
@@ -257,39 +258,18 @@ impl<T: PostingIterator> DocIterator for ExactPhraseScorer<T> {
         self.conjunction.doc_id()
     }
 
-    fn next(&mut self) -> Result<DocId> {
-        let doc_id = self.conjunction.next()?;
+    fn next(&mut self) -> DocId {
+        let doc_id = self.conjunction.next();
         self.do_next(doc_id)
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
-        let doc_id = self.conjunction.advance(target)?;
+    fn advance(&mut self, target: DocId) -> DocId {
+        let doc_id = self.conjunction.advance(target);
         self.do_next(doc_id)
     }
 
     fn cost(&self) -> usize {
         self.conjunction.cost()
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        Ok(self.phrase_freq()? > 0)
-    }
-
-    fn match_cost(&self) -> f32 {
-        println!("SELF.MATCH_COST {}", self.match_cost);
-        self.match_cost
-    }
-
-    /// advance to the next approximate match doc
-    fn approximate_next(&mut self) -> Result<DocId> {
-        let doc_id = self.conjunction.next()?;
-        self.do_next(doc_id)
-    }
-
-    /// Advances to the first approximate doc beyond the current doc
-    fn approximate_advance(&mut self, target: DocId) -> Result<DocId> {
-        let doc_id = self.conjunction.advance(target)?;
-        self.do_next(doc_id)
     }
 }
 
@@ -327,6 +307,7 @@ struct PhrasePositions<T: PostingIterator> {
     // unique across all PhrasePositions instances
     pub postings: Rc<RefCell<T>>,
     // stream of docs & positions
+    #[allow(dead_code)]
     pub next_pp_idx: i32,
     // used to make list
     pub rpt_group: i32,
@@ -355,8 +336,8 @@ impl<T: PostingIterator> PhrasePositions<T> {
     }
 
     fn first_position(&mut self) -> Result<()> {
-        self.count = self.postings.borrow_mut().freq()?;
-        self.next_position()?; // read first pos
+        self.count = self.postings.borrow_mut().freq();
+        let _ = self.next_position(); // read first pos
         Ok(())
     }
 
@@ -368,7 +349,7 @@ impl<T: PostingIterator> PhrasePositions<T> {
         if self.count > 0 {
             // read subsequent pos's
             self.count -= 1;
-            self.position = self.postings.borrow_mut().next_position()? - self.offset;
+            self.position = self.postings.borrow_mut().next_position() - self.offset;
             Ok(true)
         } else {
             Ok(false)
@@ -443,7 +424,7 @@ pub struct SloppyPhraseScorer<T: PostingIterator> {
     conjunction: ConjunctionScorer<PostingsIterAsScorer<T>>,
     // a conjunction doc id set iterator
     phrase_positions: Vec<PhrasePositions<T>>,
-    sloppy_freq: f32,
+    sloppy_freq: f64,
     // phrase frequency in current doc as computed by phraseFreq().
     doc_scorer: Box<dyn SimScorer>,
     slop: i32,
@@ -465,7 +446,7 @@ pub struct SloppyPhraseScorer<T: PostingIterator> {
     // temporary stack for switching colliding repeating pps
     num_matches: i32,
     needs_scores: bool,
-    match_cost: f32,
+    current_doc: DocId,
 }
 
 impl<T: PostingIterator> SloppyPhraseScorer<T> {
@@ -474,7 +455,6 @@ impl<T: PostingIterator> SloppyPhraseScorer<T> {
         slop: i32,
         doc_scorer: Box<dyn SimScorer>,
         needs_scores: bool,
-        match_cost: f32,
     ) -> Self {
         let num_postings = postings.len();
         let mut doc_iterators = Vec::with_capacity(num_postings);
@@ -497,7 +477,7 @@ impl<T: PostingIterator> SloppyPhraseScorer<T> {
         SloppyPhraseScorer {
             conjunction,
             phrase_positions,
-            sloppy_freq: 0f32,
+            sloppy_freq: 0f64,
             doc_scorer,
             slop,
             num_postings,
@@ -510,11 +490,11 @@ impl<T: PostingIterator> SloppyPhraseScorer<T> {
             rpt_stack: Vec::new(),
             num_matches: 0,
             needs_scores,
-            match_cost,
+            current_doc: NO_MORE_DOCS,
         }
     }
 
-    pub fn sloppy_freq(&self) -> f32 {
+    pub fn sloppy_freq(&self) -> f64 {
         self.sloppy_freq
     }
 
@@ -534,11 +514,11 @@ impl<T: PostingIterator> SloppyPhraseScorer<T> {
     /// Similarly, for doc "a b c b a f g", query "c b"~2
     /// would get same score as "g f"~2, although "c b"~2 could be matched twice.
     /// We may want to fix this in the future (currently not, for performance reasons).
-    fn phrase_freq(&mut self) -> Result<f32> {
+    fn phrase_freq(&mut self) -> Result<f64> {
         if !self.init_phrase_positions()? {
-            return Ok(0.0f32);
+            return Ok(0.0f64);
         }
-        let mut freq = 0.0f32;
+        let mut freq = 0.0f64;
         self.num_matches = 0;
         let mut pp_idx = self.pq.pop().unwrap().index;
         let mut match_length = self.end - self.phrase_positions[pp_idx].position;
@@ -1017,55 +997,54 @@ impl<T: PostingIterator> SloppyPhraseScorer<T> {
         }
         tg
     }
+
+    fn two_phase_next(&mut self) -> DocId {
+        let mut doc = self.doc_id();
+        loop {
+            if doc == NO_MORE_DOCS {
+                return NO_MORE_DOCS;
+            } else if self.matches().unwrap_or(false) {
+                return doc;
+            }
+            doc = self.conjunction.next();
+        }
+    }
+
+    fn matches(&mut self) -> Result<bool> {
+        if self.current_doc != self.doc_id() {
+            let sloppy_freq = self.phrase_freq()?; // check for phrase
+            self.sloppy_freq = sloppy_freq;
+            self.current_doc = self.doc_id();
+        }
+        Ok(self.sloppy_freq > f64::EPSILON)
+    }
 }
 
 unsafe impl<T: PostingIterator> Send for SloppyPhraseScorer<T> {}
 
 impl<T: PostingIterator> Scorer for SloppyPhraseScorer<T> {
-    fn score(&mut self) -> Result<f32> {
+    fn score(&mut self) -> f64 {
         let doc_id = self.doc_id();
         self.doc_scorer.score(doc_id, self.sloppy_freq)
     }
 }
 
 impl<T: PostingIterator> DocIterator for SloppyPhraseScorer<T> {
-    fn doc_id(&self) -> i32 {
+    fn doc_id(&self) -> DocId {
         self.conjunction.doc_id()
     }
 
-    fn next(&mut self) -> Result<i32> {
-        self.approximate_next()?;
-        two_phase_next(self)
+    fn next(&mut self) -> DocId {
+        self.conjunction.next();
+        self.two_phase_next()
     }
 
-    fn advance(&mut self, target: i32) -> Result<i32> {
-        self.approximate_advance(target)?;
-        two_phase_next(self)
+    fn advance(&mut self, target: DocId) -> DocId {
+        self.conjunction.advance(target);
+        self.two_phase_next()
     }
 
     fn cost(&self) -> usize {
         self.conjunction.cost()
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        let sloppy_freq = self.phrase_freq()?; // check for phrase
-        self.sloppy_freq = sloppy_freq;
-        Ok(sloppy_freq > f32::EPSILON)
-    }
-
-    fn match_cost(&self) -> f32 {
-        self.match_cost
-    }
-
-    fn support_two_phase(&self) -> bool {
-        true
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        self.conjunction.next()
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<i32> {
-        self.conjunction.advance(target)
     }
 }

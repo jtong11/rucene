@@ -29,7 +29,7 @@ use core::util::{
     BitsMut, LiveBits, MatchAllBits, MatchNoBits, PagedBytes, PagedBytesReader, SparseBits,
 };
 
-use error::ErrorKind::{CorruptIndex, IllegalArgument};
+use error::ErrorKind::{CorruptIndex, IllegalArgument, IllegalState};
 use error::Result;
 use std::borrow::BorrowMut;
 use std::collections::HashMap;
@@ -782,7 +782,12 @@ impl Lucene54DocValuesProducer {
 
         debug_assert!(!entry.non_missing_values.is_none());
 
-        let non_missing_values = entry.non_missing_values.as_ref().unwrap();
+        let non_missing_values = match entry.non_missing_values.as_ref() {
+            Some(non_missing_values) => non_missing_values,
+            _ => {
+                bail!(IllegalState("non_missing_values is null".into()));
+            }
+        };
         let values = self.get_numeric_by_entry(non_missing_values)?;
         let missing_value = match entry.number_type {
             NumberType::ORDINAL => -1_i64,

@@ -34,7 +34,7 @@ use core::util::{
     BitsMut, BitsRequired, BytesRef, DocId, LongValues, MatchNoBits, Numeric, ReusableIterator,
 };
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -89,132 +89,134 @@ pub trait DocValuesConsumer {
             }
         }
 
-        for merge_field_info in merge_state
-            .merge_field_infos
-            .as_ref()
-            .unwrap()
-            .by_number
-            .values()
-        {
-            let dv_type = merge_field_info.doc_values_type;
-            match dv_type {
-                DocValuesType::Null => {}
-                DocValuesType::Numeric => {
-                    let mut to_merge = vec![];
-                    let mut docs_with_field = vec![];
-                    for i in 0..merge_state.doc_values_producers.len() {
-                        let mut values: Box<dyn NumericDocValues> =
-                            Box::new(EmptyNumericDocValues {});
-                        let mut bits: Box<dyn BitsMut> =
-                            Box::new(MatchNoBits::new(merge_state.max_docs[i] as usize));
-                        if let Some(ref producer) = merge_state.doc_values_producers[i] {
-                            if let Some(field_info) = merge_state.fields_infos[i]
-                                .field_info_by_name(&merge_field_info.name)
-                            {
-                                if field_info.doc_values_type == DocValuesType::Numeric {
-                                    values = producer.get_numeric(field_info)?.get()?;
-                                    bits = producer.get_docs_with_field(field_info)?;
+        if let Some(merge_field_infos) = merge_state.merge_field_infos.as_ref() {
+            for merge_field_info in merge_field_infos.by_number.values() {
+                let dv_type = merge_field_info.doc_values_type;
+                match dv_type {
+                    DocValuesType::Null => {}
+                    DocValuesType::Numeric => {
+                        let mut to_merge = vec![];
+                        let mut docs_with_field = vec![];
+                        for i in 0..merge_state.doc_values_producers.len() {
+                            let mut values: Box<dyn NumericDocValues> =
+                                Box::new(EmptyNumericDocValues {});
+                            let mut bits: Box<dyn BitsMut> =
+                                Box::new(MatchNoBits::new(merge_state.max_docs[i] as usize));
+                            if let Some(ref producer) = merge_state.doc_values_producers[i] {
+                                if let Some(field_info) = merge_state.fields_infos[i]
+                                    .field_info_by_name(&merge_field_info.name)
+                                {
+                                    if field_info.doc_values_type == DocValuesType::Numeric {
+                                        values = producer.get_numeric(field_info)?.get()?;
+                                        bits = producer.get_docs_with_field(field_info)?;
+                                    }
                                 }
                             }
+                            to_merge.push(values);
+                            docs_with_field.push(bits);
                         }
-                        to_merge.push(values);
-                        docs_with_field.push(bits);
+                        self.merge_numeric_field(
+                            merge_field_info.as_ref(),
+                            merge_state,
+                            to_merge,
+                            docs_with_field,
+                        )?;
                     }
-                    self.merge_numeric_field(
-                        merge_field_info.as_ref(),
-                        merge_state,
-                        to_merge,
-                        docs_with_field,
-                    )?;
-                }
-                DocValuesType::Binary => {
-                    let mut to_merge = vec![];
-                    let mut docs_with_field = vec![];
-                    for i in 0..merge_state.doc_values_producers.len() {
-                        let mut values: Box<dyn BinaryDocValues> =
-                            Box::new(EmptyBinaryDocValues {});
-                        let mut bits: Box<dyn BitsMut> =
-                            Box::new(MatchNoBits::new(merge_state.max_docs[i] as usize));
-                        if let Some(ref producer) = merge_state.doc_values_producers[i] {
-                            if let Some(field_info) = merge_state.fields_infos[i]
-                                .field_info_by_name(&merge_field_info.name)
-                            {
-                                if field_info.doc_values_type == DocValuesType::Binary {
-                                    values = producer.get_binary(field_info)?.get()?;
-                                    bits = producer.get_docs_with_field(field_info)?;
+                    DocValuesType::Binary => {
+                        let mut to_merge = vec![];
+                        let mut docs_with_field = vec![];
+                        for i in 0..merge_state.doc_values_producers.len() {
+                            let mut values: Box<dyn BinaryDocValues> =
+                                Box::new(EmptyBinaryDocValues {});
+                            let mut bits: Box<dyn BitsMut> =
+                                Box::new(MatchNoBits::new(merge_state.max_docs[i] as usize));
+                            if let Some(ref producer) = merge_state.doc_values_producers[i] {
+                                if let Some(field_info) = merge_state.fields_infos[i]
+                                    .field_info_by_name(&merge_field_info.name)
+                                {
+                                    if field_info.doc_values_type == DocValuesType::Binary {
+                                        values = producer.get_binary(field_info)?.get()?;
+                                        bits = producer.get_docs_with_field(field_info)?;
+                                    }
                                 }
                             }
+                            to_merge.push(values);
+                            docs_with_field.push(bits);
                         }
-                        to_merge.push(values);
-                        docs_with_field.push(bits);
-                    }
 
-                    self.merge_binary_field(
-                        merge_field_info.as_ref(),
-                        merge_state,
-                        to_merge,
-                        docs_with_field,
-                    )?;
-                }
-                DocValuesType::Sorted => {
-                    let mut to_merge = vec![];
-                    for i in 0..merge_state.doc_values_producers.len() {
-                        let mut values: Box<dyn SortedDocValues> =
-                            Box::new(EmptySortedDocValues {});
-                        if let Some(ref producer) = merge_state.doc_values_producers[i] {
-                            if let Some(field_info) = merge_state.fields_infos[i]
-                                .field_info_by_name(&merge_field_info.name)
-                            {
-                                if field_info.doc_values_type == DocValuesType::Sorted {
-                                    values = producer.get_sorted(field_info)?.get()?;
+                        self.merge_binary_field(
+                            merge_field_info.as_ref(),
+                            merge_state,
+                            to_merge,
+                            docs_with_field,
+                        )?;
+                    }
+                    DocValuesType::Sorted => {
+                        let mut to_merge = vec![];
+                        for i in 0..merge_state.doc_values_producers.len() {
+                            let mut values: Box<dyn SortedDocValues> =
+                                Box::new(EmptySortedDocValues {});
+                            if let Some(ref producer) = merge_state.doc_values_producers[i] {
+                                if let Some(field_info) = merge_state.fields_infos[i]
+                                    .field_info_by_name(&merge_field_info.name)
+                                {
+                                    if field_info.doc_values_type == DocValuesType::Sorted {
+                                        values = producer.get_sorted(field_info)?.get()?;
+                                    }
                                 }
                             }
+                            to_merge.push(values);
                         }
-                        to_merge.push(values);
+                        self.merge_sorted_field(merge_field_info.as_ref(), merge_state, to_merge)?;
                     }
-                    self.merge_sorted_field(merge_field_info.as_ref(), merge_state, to_merge)?;
-                }
-                DocValuesType::SortedSet => {
-                    let mut to_merge = vec![];
-                    for i in 0..merge_state.doc_values_producers.len() {
-                        let mut values: Box<dyn SortedSetDocValues> =
-                            Box::new(EmptySortedSetDocValues);
-                        if let Some(ref producer) = merge_state.doc_values_producers[i] {
-                            if let Some(field_info) = merge_state.fields_infos[i]
-                                .field_info_by_name(&merge_field_info.name)
-                            {
-                                if field_info.doc_values_type == DocValuesType::SortedSet {
-                                    values = producer.get_sorted_set(field_info)?.get()?;
+                    DocValuesType::SortedSet => {
+                        let mut to_merge = vec![];
+                        for i in 0..merge_state.doc_values_producers.len() {
+                            let mut values: Box<dyn SortedSetDocValues> =
+                                Box::new(EmptySortedSetDocValues);
+                            if let Some(ref producer) = merge_state.doc_values_producers[i] {
+                                if let Some(field_info) = merge_state.fields_infos[i]
+                                    .field_info_by_name(&merge_field_info.name)
+                                {
+                                    if field_info.doc_values_type == DocValuesType::SortedSet {
+                                        values = producer.get_sorted_set(field_info)?.get()?;
+                                    }
                                 }
                             }
+                            to_merge.push(values);
                         }
-                        to_merge.push(values);
+                        self.merge_sorted_set_field(
+                            merge_field_info.as_ref(),
+                            merge_state,
+                            to_merge,
+                        )?;
                     }
-                    self.merge_sorted_set_field(merge_field_info.as_ref(), merge_state, to_merge)?;
-                }
-                DocValuesType::SortedNumeric => {
-                    let mut to_merge = vec![];
-                    for i in 0..merge_state.doc_values_producers.len() {
-                        let mut values: Box<dyn SortedNumericDocValues> =
-                            Box::new(EmptySortedNumericDocValues {});
-                        if let Some(ref producer) = merge_state.doc_values_producers[i] {
-                            if let Some(field_info) = merge_state.fields_infos[i]
-                                .field_info_by_name(&merge_field_info.name)
-                            {
-                                if field_info.doc_values_type == DocValuesType::SortedNumeric {
-                                    values = producer.get_sorted_numeric(field_info)?.get()?;
+                    DocValuesType::SortedNumeric => {
+                        let mut to_merge = vec![];
+                        for i in 0..merge_state.doc_values_producers.len() {
+                            let mut values: Box<dyn SortedNumericDocValues> =
+                                Box::new(EmptySortedNumericDocValues {});
+                            if let Some(ref producer) = merge_state.doc_values_producers[i] {
+                                if let Some(field_info) = merge_state.fields_infos[i]
+                                    .field_info_by_name(&merge_field_info.name)
+                                {
+                                    if field_info.doc_values_type == DocValuesType::SortedNumeric {
+                                        values = producer.get_sorted_numeric(field_info)?.get()?;
+                                    }
                                 }
                             }
+                            to_merge.push(values);
                         }
-                        to_merge.push(values);
+                        self.merge_sorted_numeric_field(
+                            merge_field_info.as_ref(),
+                            merge_state,
+                            to_merge,
+                        )?;
                     }
-                    self.merge_sorted_numeric_field(
-                        merge_field_info.as_ref(),
-                        merge_state,
-                        to_merge,
-                    )?;
                 }
             }
+        } else {
+            info!("merge_field_infos is none");
         }
         Ok(())
     }
@@ -569,12 +571,12 @@ impl NumericDocValuesSub {
 }
 
 impl DocIdMergerSub for NumericDocValuesSub {
-    fn next_doc(&mut self) -> Result<i32> {
+    fn next_doc(&mut self) -> DocId {
         self.doc_id += 1;
         if self.doc_id == self.max_doc {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.doc_id)
+            self.doc_id
         }
     }
 
@@ -696,12 +698,12 @@ impl BinaryDocValuesSub {
 }
 
 impl DocIdMergerSub for BinaryDocValuesSub {
-    fn next_doc(&mut self) -> Result<i32> {
+    fn next_doc(&mut self) -> i32 {
         self.doc_id += 1;
         if self.doc_id == self.max_doc {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.doc_id)
+            self.doc_id
         }
     }
 
@@ -868,12 +870,12 @@ impl SortedDocValuesSub {
 }
 
 impl DocIdMergerSub for SortedDocValuesSub {
-    fn next_doc(&mut self) -> Result<i32> {
+    fn next_doc(&mut self) -> DocId {
         self.doc_id += 1;
         if self.doc_id == self.max_doc {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.doc_id)
+            self.doc_id
         }
     }
 
@@ -1138,12 +1140,12 @@ impl SortedSetDocValuesSub {
 }
 
 impl DocIdMergerSub for SortedSetDocValuesSub {
-    fn next_doc(&mut self) -> Result<i32> {
+    fn next_doc(&mut self) -> DocId {
         self.doc_id += 1;
         if self.doc_id == self.max_doc {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.doc_id)
+            self.doc_id
         }
     }
 
@@ -1345,12 +1347,12 @@ impl SortedNumericDocValuesSub {
 }
 
 impl DocIdMergerSub for SortedNumericDocValuesSub {
-    fn next_doc(&mut self) -> Result<i32> {
+    fn next_doc(&mut self) -> DocId {
         self.doc_id += 1;
         if self.doc_id == self.max_doc {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.doc_id)
+            self.doc_id
         }
     }
 
@@ -1667,8 +1669,11 @@ impl OrdinalMap {
             slices.push(ReaderSlice::new(0, 0, i));
             let idx = segment_map.new_to_old(i as i32) as usize;
             debug_assert!(subs[idx].is_some());
-            let sub = subs[idx].take().unwrap();
-            indexes.push(TermIteratorIndex::new(sub, i));
+            if let Some(sub) = subs[idx].take() {
+                indexes.push(TermIteratorIndex::new(sub, i));
+            } else {
+                bail!(IllegalState("subs[idx] is none".into()));
+            }
         }
         let mut mte = MultiTermIterator::new(slices);
         mte.reset(indexes)?;

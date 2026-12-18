@@ -252,7 +252,7 @@ mod tests {
     use core::util::bit_util;
 
     #[test]
-    fn number_of_leading_zeros() {
+    fn test_number_of_leading_zeros() {
         assert_eq!(bit_util::number_of_leading_zeros(-1), 0);
         assert_eq!(bit_util::number_of_leading_zeros(-2), 0);
         assert_eq!(bit_util::number_of_leading_zeros(-100002), 0);
@@ -263,15 +263,16 @@ mod tests {
     }
 
     #[test]
-    fn number_of_trailing_zeros() {
+    fn test_number_of_trailing_zeros() {
         assert_eq!(bit_util::number_of_trailing_zeros(-1), 0);
         assert_eq!(bit_util::number_of_trailing_zeros(-2), 1);
         assert_eq!(bit_util::number_of_trailing_zeros(-3), 0);
         assert_eq!(bit_util::number_of_trailing_zeros(0), 64);
         assert_eq!(bit_util::number_of_trailing_zeros(i64::max_value()), 0);
     }
+
     #[test]
-    fn bit_count() {
+    fn test_bit_count() {
         assert_eq!(bit_util::bit_count(9), 2);
         assert_eq!(bit_util::bit_count(1), 1);
         assert_eq!(bit_util::bit_count(2), 1);
@@ -282,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn select_naive() {
+    fn test_select_naive() {
         assert_eq!(bit_util::select_naive(1, 1), 0);
         assert_eq!(bit_util::select_naive(2, 1), 1);
         assert_eq!(bit_util::select_naive(4, 1), 2);
@@ -297,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn select() {
+    fn test_select() {
         assert_eq!(bit_util::select(1, 1), 0);
         assert_eq!(bit_util::select(2, 1), 1);
         assert_eq!(bit_util::select(4, 1), 2);
@@ -305,7 +306,5 @@ mod tests {
         assert_eq!(bit_util::select(10, 2), 3);
         assert_eq!(bit_util::select(0xEFEFEFFEFFFFFFFF_u64 as i64, 44), 45);
         assert_eq!(bit_util::select(-1, 1), 0);
-        // assert_eq!(bit_util::select(0x8000000000000001_u64 as i64, 2), 63);
-        // assert_eq!(bit_util::select(0xF000000000000001_u64 as i64, 61), 60);
     }
 }

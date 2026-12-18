@@ -656,7 +656,7 @@ impl CompressingStoredFieldsReader {
                 Self::read_zdouble(input)?;
             }
             _ => {
-                debug_assert!(false, format!("Unknown type flag: {}", bits));
+                debug_assert!(false, "Unknown type flag: {}", bits);
             }
         }
         Ok(())
@@ -997,15 +997,14 @@ impl CompressingStoredFieldsInput {
         CompressingStoredFieldsInput { reader }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn reader(&self) -> &mut CompressingStoredFieldsReader {
+    fn reader_mut(&self) -> &mut CompressingStoredFieldsReader {
         unsafe { &mut *self.reader }
     }
 }
 
 impl DataInput for CompressingStoredFieldsInput {
     fn read_byte(&mut self) -> Result<u8> {
-        let reader = self.reader();
+        let reader = self.reader_mut();
         if reader.bytes_position.1 == 0 {
             reader.fill_buffer()?;
         }
@@ -1016,7 +1015,7 @@ impl DataInput for CompressingStoredFieldsInput {
     }
 
     fn read_bytes(&mut self, b: &mut [u8], offset: usize, len: usize) -> Result<()> {
-        let reader = self.reader();
+        let reader = self.reader_mut();
         let mut len = len;
         let mut offset = offset;
         while len > reader.bytes_position.1 {
@@ -1038,7 +1037,7 @@ impl DataInput for CompressingStoredFieldsInput {
 
 impl Read for CompressingStoredFieldsInput {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let reader = self.reader();
+        let reader = self.reader_mut();
         let size = min(buf.len(), reader.bytes_position.1);
         buf[0..size].copy_from_slice(
             &reader.bytes[reader.bytes_position.0..reader.bytes_position.0 + size],

@@ -22,7 +22,6 @@ use core::util::DocId;
 use error::ErrorKind::IllegalArgument;
 use error::Result;
 
-use std::f32;
 use std::fmt;
 
 /// A query that generates the union of documents produced by its subqueries, and that scores each
@@ -44,13 +43,13 @@ pub struct DisjunctionMaxQuery<C: Codec> {
     pub disjuncts: Vec<Box<dyn Query<C>>>,
     /// Multiple of the non-max disjunction scores added into our final score.
     /// Non-zero values support tie-breaking.
-    pub tie_breaker_multiplier: f32,
+    pub tie_breaker_multiplier: f64,
 }
 
 impl<C: Codec> DisjunctionMaxQuery<C> {
     pub fn build(
         disjuncts: Vec<Box<dyn Query<C>>>,
-        tie_breaker_multiplier: f32,
+        tie_breaker_multiplier: f64,
     ) -> Result<Box<dyn Query<C>>> {
         let mut disjuncts = disjuncts;
         if disjuncts.is_empty() {
@@ -120,14 +119,14 @@ impl<C: Codec> fmt::Display for DisjunctionMaxQuery<C> {
 /// change suddenly in the next release.</p>
 pub struct DisjunctionMaxWeight<C: Codec> {
     weights: Vec<Box<dyn Weight<C>>>,
-    tie_breaker_multiplier: f32,
+    tie_breaker_multiplier: f64,
     needs_scores: bool,
 }
 
 impl<C: Codec> DisjunctionMaxWeight<C> {
     pub fn new(
         weights: Vec<Box<dyn Weight<C>>>,
-        tie_breaker_multiplier: f32,
+        tie_breaker_multiplier: f64,
         needs_scores: bool,
     ) -> DisjunctionMaxWeight<C> {
         DisjunctionMaxWeight {
@@ -164,15 +163,15 @@ impl<C: Codec> Weight<C> for DisjunctionMaxWeight<C> {
         DISJUNCTION_MAX
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         for weight in &mut self.weights {
             weight.normalize(norm, boost)
         }
     }
 
-    fn value_for_normalization(&self) -> f32 {
-        let mut max_value = 0f32;
-        let mut sum = 0f32;
+    fn value_for_normalization(&self) -> f64 {
+        let mut max_value = 0f64;
+        let mut sum = 0f64;
         for weight in &self.weights {
             let sub = weight.value_for_normalization();
             sum += sub;
@@ -187,8 +186,8 @@ impl<C: Codec> Weight<C> for DisjunctionMaxWeight<C> {
 
     fn explain(&self, reader: &LeafReaderContext<'_, C>, doc: DocId) -> Result<Explanation> {
         let mut matched = false;
-        let mut max = f32::NEG_INFINITY;
-        let mut sum = 0.0f32;
+        let mut max = f64::NEG_INFINITY;
+        let mut sum = 0.0f64;
 
         let mut subs: Vec<Explanation> = vec![];
         for w in &self.weights {
@@ -203,7 +202,7 @@ impl<C: Codec> Weight<C> for DisjunctionMaxWeight<C> {
 
         if matched {
             let score = max + (sum - max) * self.tie_breaker_multiplier;
-            let desc = if self.tie_breaker_multiplier == 0.0f32 {
+            let desc = if self.tie_breaker_multiplier == 0.0f64 {
                 "max of:"
             } else {
                 "max plus "
@@ -218,7 +217,7 @@ impl<C: Codec> Weight<C> for DisjunctionMaxWeight<C> {
         } else {
             Ok(Explanation::new(
                 false,
-                0.0f32,
+                0.0f64,
                 "No matching clause".to_string(),
                 vec![],
             ))
@@ -236,5 +235,150 @@ impl<C: Codec> fmt::Display for DisjunctionMaxWeight<C> {
             self.tie_breaker_multiplier,
             self.needs_scores
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions, Term};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_disjunction_max_query() {
+        // create index directory
+        let dir_name = "/tmp/disjunction_max_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "William Henry Gates III, BillGates";
+            doc.push(Box::new(new_index_text_field("name".into(), text.into())));
+            let text = "Founder of Microsoft Corporation";
+            doc.push(Box::new(new_index_text_field(
+                "introduction".into(),
+                text.into(),
+            )));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "Melinda Gates";
+            doc.push(Box::new(new_index_text_field("name".into(), text.into())));
+            let text = "Wife of BillGates , a former general manager at Microsoft.";
+            doc.push(Box::new(new_index_text_field(
+                "introduction".into(),
+                text.into(),
+            )));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let term_query1: TermQuery = TermQuery::new(
+                Term::new("name".into(), "BillGates".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let term_query2: TermQuery = TermQuery::new(
+                Term::new("introduction".into(), "BillGates".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            let disjunction_max_query =
+                DisjunctionMaxQuery::build(vec![Box::new(term_query1), Box::new(term_query2)], 0.0)
+                    .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&*disjunction_max_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let disjunction_max_weight = disjunction_max_query
+                .create_weight(&index_searcher, true)
+                .unwrap();
+            println!("term_weight = {}", disjunction_max_weight);
+            for reader in reader.leaves() {
+                let explanation = disjunction_max_weight
+                    .explain(&reader, 0)
+                    .unwrap()
+                    .to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = disjunction_max_weight.query_type();
+            assert_eq!(query_type, "dismax");
+            let needs_scores = disjunction_max_weight.needs_scores();
+            assert_eq!(needs_scores, true);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

@@ -1,16 +1,3 @@
-// Copyright 2019 Zhizhesihai (Beijing) Technology Limited.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 use core::codec::postings::{EncodeType, ForUtil};
 use core::store::io::{IndexInput, IndexOutput};
 use core::util::bit_util::*;
@@ -396,7 +383,7 @@ mod tests {
     use core::util::packed::EliasFanoEncoder;
 
     #[test]
-    fn num_longs_for_bits() {
+    fn test_num_longs_for_bits() {
         assert_eq!(EliasFanoEncoder::num_longs_for_bits(5), 1);
         assert_eq!(EliasFanoEncoder::num_longs_for_bits(31), 1);
         assert_eq!(EliasFanoEncoder::num_longs_for_bits(32), 1);
@@ -405,37 +392,32 @@ mod tests {
         assert_eq!(EliasFanoEncoder::num_longs_for_bits(128), 2);
         assert_eq!(EliasFanoEncoder::num_longs_for_bits(129), 3);
     }
+
     #[test]
-    fn get_encoder() {
-        let efe = EliasFanoEncoder::get_encoder(128, 510901);
-        println!("efe: {:#?}", efe);
+    fn test_get_encoder() {
+        EliasFanoEncoder::get_encoder(128, 510901).unwrap();
     }
 
     #[test]
-    fn pack_value() {
+    fn test_pack_value() {
         let mut lv = vec![0_i64; 2];
         EliasFanoEncoder::pack_value(2, &mut lv, 2, 31);
-        println!("wjj: {}", lv[0]);
         assert_eq!(lv[0], 0x8000000000000000_u64 as i64);
         lv[0] = 0;
         EliasFanoEncoder::pack_value(0b11111_i64, &mut lv, 5, 12);
-        println! {"wjj: {:?}", lv};
         assert_eq!(lv[0], 0xF000000000000000_u64 as i64);
         assert_eq!(lv[1], 1_i64);
     }
 
     #[test]
-    fn encode_upper() {
+    fn test_encode_upper() {
         let mut ef = EliasFanoEncoder::new(7, 24, 256).unwrap();
-        println!("encoder: {:?}", ef);
         ef.encode_upper_bits(0);
         ef.num_encoded += 1;
         assert_eq!(ef.upper_longs[0], 1_i64);
-        println!("encoder: {:?}, num: {}", ef.upper_longs[0], ef.num_encoded);
         ef.encode_upper_bits(0);
         ef.num_encoded += 1;
         assert_eq!(ef.upper_longs[0], 3_i64);
-        println!("encoder: {:?}, num: {}", ef.upper_longs[0], ef.num_encoded);
         ef.encode_upper_bits(1);
         ef.num_encoded += 1;
         assert_eq!(ef.upper_longs[0], 11_i64);

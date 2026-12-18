@@ -18,7 +18,7 @@ use core::doc::{
 };
 use core::util::{BytesRef, Numeric, VariantValue};
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum DocValuesType {
@@ -75,7 +75,7 @@ impl Default for DocValuesType {
 }
 
 pub struct BinaryDocValuesField {
-    field: Field,
+    pub field: Field,
 }
 
 impl BinaryDocValuesField {
@@ -100,7 +100,7 @@ impl Fieldable for BinaryDocValuesField {
         self.field.field_type()
     }
 
-    fn boost(&self) -> f32 {
+    fn boost(&self) -> f64 {
         self.field.boost()
     }
 
@@ -109,10 +109,14 @@ impl Fieldable for BinaryDocValuesField {
     }
 
     fn token_stream(&mut self) -> Result<Box<dyn TokenStream>> {
-        if let VariantValue::Binary(ref v) = self.field_data().unwrap() {
-            Ok(Box::new(BinaryTokenStream::new(BytesRef::new(v.as_ref()))))
+        if let Some(field_data) = self.field_data() {
+            if let VariantValue::Binary(ref v) = field_data {
+                Ok(Box::new(BinaryTokenStream::new(BytesRef::new(v.as_ref()))))
+            } else {
+                unreachable!();
+            }
         } else {
-            unreachable!();
+            bail!(IllegalState("filed_data is none".into()));
         }
     }
 
@@ -201,7 +205,7 @@ impl Fieldable for NumericDocValuesField {
         self.field.field_type()
     }
 
-    fn boost(&self) -> f32 {
+    fn boost(&self) -> f64 {
         self.field.boost()
     }
 
@@ -260,7 +264,7 @@ impl Fieldable for SortedNumericDocValuesField {
         self.field.field_type()
     }
 
-    fn boost(&self) -> f32 {
+    fn boost(&self) -> f64 {
         self.field.boost()
     }
 
@@ -286,7 +290,7 @@ impl Fieldable for SortedNumericDocValuesField {
 }
 
 pub struct SortedSetDocValuesField {
-    field: Field,
+    pub field: Field,
 }
 
 impl SortedSetDocValuesField {
@@ -318,7 +322,7 @@ impl Fieldable for SortedSetDocValuesField {
         self.field.field_type()
     }
 
-    fn boost(&self) -> f32 {
+    fn boost(&self) -> f64 {
         self.field.boost()
     }
 

@@ -14,7 +14,7 @@
 #[derive(Serialize, Deserialize)]
 pub struct Explanation {
     is_match: bool,
-    value: f32,
+    value: f64,
     description: String,
     details: Vec<Explanation>,
 }
@@ -22,11 +22,11 @@ pub struct Explanation {
 impl Explanation {
     pub fn new(
         is_match: bool,
-        value: f32,
+        value: f64,
         description: String,
         details: Vec<Explanation>,
     ) -> Explanation {
-        let value = if !is_match { 0.0f32 } else { value };
+        let value = if !is_match { 0.0f64 } else { value };
 
         Explanation {
             is_match,
@@ -40,7 +40,7 @@ impl Explanation {
         self.is_match
     }
 
-    pub fn value(&self) -> f32 {
+    pub fn value(&self) -> f64 {
         self.value
     }
 

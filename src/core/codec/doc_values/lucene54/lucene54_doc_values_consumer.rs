@@ -29,7 +29,7 @@ use core::util::{
     bytes_difference, sort_key_length, BytesRef, Numeric, PagedBytes, ReusableIterator,
 };
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub struct Lucene54DocValuesConsumer<O: IndexOutput> {
@@ -297,7 +297,11 @@ impl<O: IndexOutput> Lucene54DocValuesConsumer<O> {
                     for nv in values {
                         let nv = nv?;
                         let index = if nv.is_null() { 0 } else { nv.long_value() };
-                        ords_writer.add((*encode.get(&index).unwrap()) as i64)?;
+                        if let Some(l) = encode.get(&index) {
+                            ords_writer.add(*l as i64)?;
+                        } else {
+                            bail!(IllegalState(format!("encode gets null, index={}", index)));
+                        }
                     }
                     ords_writer.finish()?;
                 }

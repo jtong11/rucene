@@ -133,8 +133,11 @@ impl SegmentTermsIterFrame {
         self.ord = ord;
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn terms_iter(&self) -> &mut SegmentTermIteratorInner {
+    fn terms_iter(&self) -> &SegmentTermIteratorInner {
+        unsafe { &*self.ste }
+    }
+
+    fn terms_iter_mut(&self) -> &mut SegmentTermIteratorInner {
         unsafe { &mut *self.ste }
     }
 
@@ -183,13 +186,17 @@ impl SegmentTermsIterFrame {
         // Clone the IndexInput lazily, so that consumers
         // that just pull a TermsEnum to
         // seekExact(TermState) don't pay this cost:
-        self.terms_iter().init_index_input()?;
+        self.terms_iter_mut().init_index_input()?;
         if self.next_ent != -1 {
             // Already loaded
             return Ok(());
         }
-        self.terms_iter().input.as_mut().unwrap().seek(self.fp)?;
-        let mut code = self.terms_iter().input.as_mut().unwrap().read_vint()?;
+        self.terms_iter_mut()
+            .input
+            .as_mut()
+            .unwrap()
+            .seek(self.fp)?;
+        let mut code = self.terms_iter_mut().input.as_mut().unwrap().read_vint()?;
         self.ent_count = code.unsigned_shift(1);
         debug_assert!(self.ent_count > 0);
         self.is_last_in_floor = (code & 1) != 0;
@@ -202,7 +209,7 @@ impl SegmentTermsIterFrame {
         // we could have simple array of offsets
 
         // term suffixes:
-        code = self.terms_iter().input.as_mut().unwrap().read_vint()?;
+        code = self.terms_iter_mut().input.as_mut().unwrap().read_vint()?;
         self.is_leaf_block = (code & 1) != 0;
         let num_bytes = code.unsigned_shift(1) as usize;
         self.suffix_bytes.resize(num_bytes, 0);
@@ -217,7 +224,7 @@ impl SegmentTermsIterFrame {
             .reset(BytesRef::new(&self.suffix_bytes));
 
         // stats
-        let num_bytes = self.terms_iter().input.as_mut().unwrap().read_vint()? as usize;
+        let num_bytes = self.terms_iter_mut().input.as_mut().unwrap().read_vint()? as usize;
         self.stat_bytes.resize(num_bytes, 0);
         unsafe {
             (*self.ste)
@@ -236,7 +243,7 @@ impl SegmentTermsIterFrame {
         // TODO: we could skip this if !hasTerms; but
         // that's rare so won't help much
         // metadata
-        let num_bytes = self.terms_iter().input.as_mut().unwrap().read_vint()? as usize;
+        let num_bytes = self.terms_iter_mut().input.as_mut().unwrap().read_vint()? as usize;
         self.bytes.resize(num_bytes, 0);
         unsafe {
             (*self.ste)
@@ -280,13 +287,13 @@ impl SegmentTermsIterFrame {
         self.next_ent += 1;
         self.suffix = self.suffixes_reader.read_vint()? as usize;
         self.start_byte_pos = self.suffixes_reader.position();
-        self.terms_iter().resize_term(self.prefix + self.suffix);
+        self.terms_iter_mut().resize_term(self.prefix + self.suffix);
         self.suffixes_reader.read_bytes(
             unsafe { &mut (*self.ste).term },
             self.prefix,
             self.suffix,
         )?;
-        self.terms_iter().term_exists = true;
+        self.terms_iter_mut().term_exists = true;
         Ok(())
     }
 
@@ -309,7 +316,7 @@ impl SegmentTermsIterFrame {
             if !self.version_auto_prefix {
                 self.suffix = code.unsigned_shift(1) as usize;
                 self.start_byte_pos = self.suffixes_reader.position();
-                self.terms_iter().resize_term(self.prefix + self.suffix);
+                self.terms_iter_mut().resize_term(self.prefix + self.suffix);
                 self.suffixes_reader.read_bytes(
                     unsafe { &mut (*self.ste).term },
                     self.prefix,
@@ -317,13 +324,13 @@ impl SegmentTermsIterFrame {
                 )?;
                 if (code & 1) == 0 {
                     // A normal term
-                    self.terms_iter().term_exists = true;
+                    self.terms_iter_mut().term_exists = true;
                     self.sub_code = 0;
                     self.state.term_block_ord += 1;
                     return Ok(false);
                 } else {
                     // A sub-block; make sub-FP absolute:
-                    self.terms_iter().term_exists = false;
+                    self.terms_iter_mut().term_exists = false;
                     self.sub_code = self.suffixes_reader.read_vlong()?;
                     self.last_sub_fp = self.fp - self.sub_code;
                     return Ok(true);
@@ -331,7 +338,7 @@ impl SegmentTermsIterFrame {
             } else {
                 self.suffix = code.unsigned_shift(2) as usize;
                 self.start_byte_pos = self.suffixes_reader.position();
-                self.terms_iter().resize_term(self.prefix + self.suffix);
+                self.terms_iter_mut().resize_term(self.prefix + self.suffix);
                 self.suffixes_reader.read_bytes(
                     unsafe { &mut (*self.ste).term },
                     self.prefix,
@@ -340,14 +347,14 @@ impl SegmentTermsIterFrame {
                 match code & 3 {
                     0 => {
                         // A normal term
-                        self.terms_iter().term_exists = true;
+                        self.terms_iter_mut().term_exists = true;
                         self.sub_code = 0;
                         self.state.term_block_ord += 1;
                         return Ok(false);
                     }
                     1 => {
                         // A sub-block; make sub-FP absolute:
-                        self.terms_iter().term_exists = false;
+                        self.terms_iter_mut().term_exists = false;
                         self.sub_code = self.suffixes_reader.read_vlong()?;
                         self.last_sub_fp = self.fp - self.sub_code;
                         return Ok(true);
@@ -513,7 +520,7 @@ impl SegmentTermsIterFrame {
     // scan the entries check if the suffix matches.
     pub fn scan_to_term_leaf(&mut self, target: &[u8], exact_only: bool) -> Result<SeekStatus> {
         debug_assert!(self.next_ent != -1);
-        self.terms_iter().term_exists = true;
+        self.terms_iter_mut().term_exists = true;
         self.sub_code = 0;
 
         if self.next_ent == self.ent_count {
@@ -605,7 +612,7 @@ impl SegmentTermsIterFrame {
         if self.next_ent == self.ent_count {
             if exact_only {
                 self.fill_term();
-                self.terms_iter().term_exists = self.sub_code == 0;
+                self.terms_iter_mut().term_exists = self.sub_code == 0;
             }
             return Ok(SeekStatus::End);
         }
@@ -627,7 +634,7 @@ impl SegmentTermsIterFrame {
             self.start_byte_pos = self.suffixes_reader.position();
             self.suffixes_reader.skip_bytes(self.suffix)?;
             if !self.version_auto_prefix {
-                self.terms_iter().term_exists = (code & 1) == 0;
+                self.terms_iter_mut().term_exists = (code & 1) == 0;
                 if self.terms_iter().term_exists {
                     self.state.term_block_ord += 1;
                     self.sub_code = 0;
@@ -639,14 +646,14 @@ impl SegmentTermsIterFrame {
                 match code & 3 {
                     0 => {
                         // A normal term
-                        self.terms_iter().term_exists = true;
+                        self.terms_iter_mut().term_exists = true;
                         self.sub_code = 0;
                         self.state.term_block_ord += 1;
                         break;
                     }
                     1 => {
                         // A sub-block; make sub-FP absolute:
-                        self.terms_iter().term_exists = false;
+                        self.terms_iter_mut().term_exists = false;
                         self.sub_code = self.suffixes_reader.read_vlong()?;
                         self.last_sub_fp = self.fp - self.sub_code;
                         break;
@@ -655,7 +662,7 @@ impl SegmentTermsIterFrame {
                         // Floor prefix term: skip it
                         self.state.term_block_ord += 1;
                         self.suffixes_reader.read_byte()?;
-                        self.terms_iter().term_exists = false;
+                        self.terms_iter_mut().term_exists = false;
                         continue;
                     }
                     _ => unreachable!(),
@@ -692,7 +699,7 @@ impl SegmentTermsIterFrame {
                         // us to position to the next term after
                         // the target, so we must recurse into the
                         // sub-frame(s):
-                        let terms_iter = self.terms_iter();
+                        let terms_iter = self.terms_iter_mut();
                         let last_sub_fp = terms_iter.current_frame().last_sub_fp;
                         terms_iter.current_frame_ord =
                             terms_iter.push_frame_by_fp(None, last_sub_fp, term_len)?;
@@ -743,8 +750,8 @@ impl SegmentTermsIterFrame {
 
     fn fill_term(&mut self) {
         let term_length = self.prefix + self.suffix;
-        self.terms_iter().resize_term(term_length);
-        self.terms_iter().term[self.prefix..].copy_from_slice(
+        self.terms_iter_mut().resize_term(term_length);
+        self.terms_iter_mut().term[self.prefix..].copy_from_slice(
             &self.suffix_bytes[self.start_byte_pos..self.start_byte_pos + self.suffix],
         );
     }

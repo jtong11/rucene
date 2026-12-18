@@ -40,7 +40,10 @@ use core::store::directory::Directory;
 use core::store::{FlushInfo, IOContext};
 use core::util::{ByteBlockPool, ByteSliceReader, BytesRef, DocId};
 
-use error::{ErrorKind, Result};
+use error::{
+    ErrorKind::{IllegalArgument, IllegalState},
+    Result,
+};
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -222,7 +225,11 @@ where
 
         {
             debug_assert!(self.writer.is_some());
-            let writer = self.writer.as_mut().unwrap();
+            let writer = match self.writer.as_mut() {
+                Some(writer) => writer,
+                _ => bail!(IllegalState("writer is none!".into())),
+            };
+
             writer.start_document(self.num_vector_fields as usize)?;
             for (_, i) in pf_idxs {
                 unsafe {
@@ -352,7 +359,10 @@ where
             for field in vectors.fields() {
                 field_count += 1;
                 debug_assert!(field > last_field_name);
-                let field_info = fields_infos.field_info_by_name(&field).unwrap();
+                let field_info = match fields_infos.field_info_by_name(&field) {
+                    Some(field_info) => field_info,
+                    _ => bail!(IllegalState("field_info is none!".into())),
+                };
                 if let Some(terms) = vectors.terms(&field)? {
                     let has_positions = terms.has_positions()?;
                     let has_offsets = terms.has_offsets()?;
@@ -390,15 +400,15 @@ where
                             let mut docs_and_pos_iter = terms_iter.postings_with_flags(
                                 PostingIteratorFlags::OFFSETS | PostingIteratorFlags::PAYLOADS,
                             )?;
-                            let doc = docs_and_pos_iter.next()?;
+                            let doc = docs_and_pos_iter.next();
                             debug_assert_ne!(doc, NO_MORE_DOCS);
-                            debug_assert_eq!(docs_and_pos_iter.freq()?, freq);
+                            debug_assert_eq!(docs_and_pos_iter.freq(), freq);
 
                             for _pos_upto in 0..freq {
-                                let pos = docs_and_pos_iter.next_position()?;
-                                let start_offset = docs_and_pos_iter.start_offset()?;
-                                let end_offset = docs_and_pos_iter.end_offset()?;
-                                let payloads = docs_and_pos_iter.payload()?;
+                                let pos = docs_and_pos_iter.next_position();
+                                let start_offset = docs_and_pos_iter.start_offset();
+                                let end_offset = docs_and_pos_iter.end_offset();
+                                let payloads = docs_and_pos_iter.payload();
 
                                 debug_assert!(!has_positions || pos >= 0);
                                 writer.add_position(pos, start_offset, end_offset, &payloads)?;
@@ -624,8 +634,7 @@ where
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn term_vectors_writer(&self) -> &mut TermVectorsConsumer<D, C, MS, MP> {
+    fn term_vectors_writer_mut(&self) -> &mut TermVectorsConsumer<D, C, MS, MP> {
         unsafe { &mut *self.parent }
     }
 
@@ -641,15 +650,15 @@ where
         }
 
         self.do_vectors = false;
-        let num_postings = unsafe { self.base.bytes_hash.get_ref().len() };
+        let num_postings = unsafe { (&*self.base.bytes_hash.as_ptr()).len() };
 
         // This is called once, after inverting all occurrences
         // of a given field in the doc.  At this point we flush
         // our hash into the DocWriter.
         unsafe {
-            self.base.bytes_hash.get_mut().sort();
+            (&mut *self.base.bytes_hash.as_mut_ptr()).sort();
         }
-        match &mut self.term_vectors_writer().0 {
+        match &mut self.term_vectors_writer_mut().0 {
             TermVectorsConsumerEnum::Raw(r) => {
                 r.terms_writer().start_field(
                     &self.base.field_info,
@@ -670,7 +679,7 @@ where
             }
         }
         for j in 0..num_postings {
-            let term_id = unsafe { self.base.bytes_hash.get_ref().ids[j] as usize };
+            let term_id = unsafe { (&*self.base.bytes_hash.as_ptr()).ids[j] as usize };
             let freq = self.base.postings_array.freqs[term_id];
 
             // Get BytesPtr
@@ -702,7 +711,7 @@ where
 
     fn reset(&mut self) {
         unsafe {
-            self.base.bytes_hash.get_mut().clear(false);
+            (&mut *self.base.bytes_hash.as_mut_ptr()).clear(false);
         }
     }
 
@@ -777,19 +786,19 @@ where
         debug_assert_ne!(field.field_type().index_options(), IndexOptions::Null);
         if first {
             unsafe {
-                if !self.base.bytes_hash.get_ref().is_empty() {
+                if !(&*self.base.bytes_hash.as_ptr()).is_empty() {
                     // Only necessary if previous doc hit a
                     // non-aborting exception while writing vectors in
                     // this field:
                     self.reset();
                 }
 
-                self.base.bytes_hash.get_mut().reinit();
+                (&mut *self.base.bytes_hash.as_mut_ptr()).reinit();
             }
             self.has_payloads = false;
             self.do_vectors = field.field_type().store_term_vectors();
             if self.do_vectors {
-                self.term_vectors_writer().set_has_vectors(true);
+                self.term_vectors_writer_mut().set_has_vectors(true);
 
                 self.do_vector_positions = field.field_type().store_term_vector_positions();
                 // Somewhat confusingly, unlike postings, you are
@@ -801,7 +810,7 @@ where
                 } else {
                     self.do_vector_payloads = false;
                     if field.field_type().store_term_vector_payloads() {
-                        bail!(ErrorKind::IllegalArgument(
+                        bail!(IllegalArgument(
                             "cannot index term vector payloads without term vector positions"
                                 .into()
                         ));
@@ -809,18 +818,18 @@ where
                 }
             } else {
                 if field.field_type().store_term_vector_offsets() {
-                    bail!(ErrorKind::IllegalArgument(
+                    bail!(IllegalArgument(
                         "cannot index term vector offsets when term vectors are not indexed".into()
                     ));
                 }
                 if field.field_type().store_term_vector_positions() {
-                    bail!(ErrorKind::IllegalArgument(
+                    bail!(IllegalArgument(
                         "cannot index term vector positions when term vectors are not indexed"
                             .into()
                     ));
                 }
                 if field.field_type().store_term_vector_payloads() {
-                    bail!(ErrorKind::IllegalArgument(
+                    bail!(IllegalArgument(
                         "cannot index term vector payloads when term vectors are not indexed"
                             .into()
                     ));
@@ -828,28 +837,28 @@ where
             }
         } else {
             if self.do_vectors != field.field_type().store_term_vectors() {
-                bail!(ErrorKind::IllegalArgument(
+                bail!(IllegalArgument(
                     "all instances of a given field name must have the same term vectors settings \
                      (storeTermVectors changed)"
                         .into()
                 ));
             }
             if self.do_vector_positions != field.field_type().store_term_vector_positions() {
-                bail!(ErrorKind::IllegalArgument(
+                bail!(IllegalArgument(
                     "all instances of a given field name must have the same term vectors settings \
                      (store_term_vector_positions changed)"
                         .into()
                 ));
             }
             if self.do_vector_offsets != field.field_type().store_term_vector_offsets() {
-                bail!(ErrorKind::IllegalArgument(
+                bail!(IllegalArgument(
                     "all instances of a given field name must have the same term vectors settings \
                      (store_term_vector_offsets changed)"
                         .into()
                 ));
             }
             if self.do_vector_payloads != field.field_type().store_term_vector_payloads() {
-                bail!(ErrorKind::IllegalArgument(
+                bail!(IllegalArgument(
                     "all instances of a given field name must have the same term vectors settings \
                      (store_term_vector_payloads changed)"
                         .into()
@@ -865,8 +874,8 @@ where
     /// RAMOutputStream, which is then quickly flushed to
     /// the real term vectors files in the Directory.
     fn finish(&mut self, _field_state: &FieldInvertState) -> Result<()> {
-        if self.do_vectors && unsafe { !self.base.bytes_hash.get_ref().is_empty() } {
-            self.term_vectors_writer().add_field_to_flush(self);
+        if self.do_vectors && unsafe { !(&*self.base.bytes_hash.as_ptr()).is_empty() } {
+            self.term_vectors_writer_mut().add_field_to_flush(self);
         }
         Ok(())
     }

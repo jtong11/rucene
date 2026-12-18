@@ -103,7 +103,7 @@ impl DocIdSetBuilder {
             let cost = min(i32::max_value() as usize, iter.cost());
             self.grow(cost);
             for _ in 0..cost {
-                let doc = iter.next()?;
+                let doc = iter.next();
                 if doc == NO_MORE_DOCS {
                     return Ok(());
                 }
@@ -111,7 +111,7 @@ impl DocIdSetBuilder {
             }
         }
         loop {
-            let doc = iter.next()?;
+            let doc = iter.next();
             if doc == NO_MORE_DOCS {
                 return Ok(());
             }

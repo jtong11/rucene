@@ -13,7 +13,6 @@
 
 use core::search::{DocIterator, Payload, NO_MORE_DOCS};
 use core::util::DocId;
-use error::Result;
 
 pub struct PostingIteratorFlags;
 
@@ -58,25 +57,25 @@ pub trait PostingIterator: DocIterator {
     ///
     /// *NOTE:* if the [`PostingIterator`] was obtain with `PostingIteratorFlags::NONE`,
     /// the result of this method is undefined.
-    fn freq(&self) -> Result<i32>;
+    fn freq(&self) -> i32;
 
     /// Returns the next position, or -1 if positions were not indexed.
     /// Calling this more than `freq()` times is undefined.
-    fn next_position(&mut self) -> Result<i32>;
+    fn next_position(&mut self) -> i32;
 
     /// Returns start offset for the current position, or -1
     /// if offsets were not indexed. */
-    fn start_offset(&self) -> Result<i32>;
+    fn start_offset(&self) -> i32;
 
     /// Returns end offset for the current position, or -1 if
     /// offsets were not indexed. */
-    fn end_offset(&self) -> Result<i32>;
+    fn end_offset(&self) -> i32;
 
     /// Returns the payload at this position, or null if no
     /// payload was indexed. You should not modify anything
     /// (neither members of the returned BytesRef nor bytes
     /// in the bytes). */
-    fn payload(&self) -> Result<Payload>;
+    fn payload(&self) -> Payload;
 }
 
 /// a `PostingIterator` that no matching docs are available.
@@ -96,14 +95,14 @@ impl DocIterator for EmptyPostingIterator {
         self.doc_id
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         self.doc_id = NO_MORE_DOCS;
-        Ok(NO_MORE_DOCS)
+        NO_MORE_DOCS
     }
 
-    fn advance(&mut self, _target: DocId) -> Result<DocId> {
+    fn advance(&mut self, _target: DocId) -> DocId {
         self.doc_id = NO_MORE_DOCS;
-        Ok(NO_MORE_DOCS)
+        NO_MORE_DOCS
     }
 
     fn cost(&self) -> usize {
@@ -112,23 +111,23 @@ impl DocIterator for EmptyPostingIterator {
 }
 
 impl PostingIterator for EmptyPostingIterator {
-    fn freq(&self) -> Result<i32> {
-        Ok(0)
+    fn freq(&self) -> i32 {
+        0
     }
 
-    fn next_position(&mut self) -> Result<i32> {
-        Ok(-1)
+    fn next_position(&mut self) -> i32 {
+        -1
     }
 
-    fn start_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn start_offset(&self) -> i32 {
+        -1
     }
 
-    fn end_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn end_offset(&self) -> i32 {
+        -1
     }
 
-    fn payload(&self) -> Result<Payload> {
-        Ok(Payload::new())
+    fn payload(&self) -> Payload {
+        Payload::new()
     }
 }

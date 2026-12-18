@@ -234,26 +234,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numeric_i32_to_i8_test() {
+    fn test_numeric_i32_to_i8_test() {
         let v = Numeric::Int(0x1235);
         assert_eq!(v.byte_value(), 0x35);
     }
 
     #[test]
-    fn numeric_i64_to_i16_test() {
+    fn test_numeric_i64_to_i16_test() {
         use std;
         let v = Numeric::Long(std::i64::MAX);
         assert_eq!(v.short_value(), -1);
     }
 
     #[test]
-    fn numeric_f32_to_i16_test() {
+    fn test_numeric_f32_to_i16_test() {
         let v = Numeric::Float(17.59f32);
         assert_eq!(v.short_value(), 17);
     }
 
     #[test]
-    fn numeric_f64_to_i8_test() {
+    fn test_numeric_f64_to_i8_test() {
         let v = Numeric::Double(-2.891_452_34);
         assert_eq!(v.byte_value(), -2);
     }

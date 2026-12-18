@@ -37,13 +37,12 @@ use core::util::{BytesRef, DocId, VariantValue};
 use core::search::similarity::BM25Similarity;
 
 use error::{
-    ErrorKind::{IllegalArgument, UnsupportedOperation},
+    ErrorKind::{IllegalArgument, IllegalState, UnsupportedOperation},
     Result,
 };
 
 use core::codec::{PackedLongDocMap, Sorter, SorterDocMap};
 use core::index::merge::MergeScheduler;
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -127,9 +126,8 @@ where
         self.stored_fields_consumer.reset_doc_writer(parent);
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn doc_writer(&self) -> &mut DocumentsWriterPerThread<D, C, MS, MP> {
-        unsafe { &mut *self.parent }
+    fn doc_writer(&self) -> &DocumentsWriterPerThread<D, C, MS, MP> {
+        unsafe { &*self.parent }
     }
 
     /// Writes all buffered points.
@@ -263,10 +261,10 @@ where
         let mut field_count = field_count;
         if field.field_type().index_options != IndexOptions::Null {
             // if the field omits norms, the boost cannot be indexed.
-            if field.field_type().omit_norms && (field.boost() - 1.0).abs() > ::std::f32::EPSILON {
-                bail!(UnsupportedOperation(Cow::Borrowed(
-                    "You cannot set an index-time boost: norms are omitted"
-                )));
+            if field.field_type().omit_norms && (field.boost() - 1.0).abs() > ::std::f64::EPSILON {
+                bail!(UnsupportedOperation(
+                    "You cannot set an index-time boost: norms are omitted".to_string()
+                ));
             }
 
             let idx = self.get_or_add_field(field.name(), field.field_type(), true)?;
@@ -395,7 +393,10 @@ where
             // initial IndexOptions to decide what arrays it must create).  Then, we
             // also must set it in PerField.invert to allow for later downgrading of
             // the index options:
-            let pf = self.field_hash.get_mut(idx).unwrap();
+            let pf = match self.field_hash.get_mut(idx) {
+                Some(pf) => pf,
+                _ => bail!(IllegalState("idx is not exist in field_hash".into())),
+            };
             if invert && !pf.invert {
                 pf.field_info_mut()
                     .set_index_options(field_type.index_options);
@@ -625,18 +626,37 @@ where
         self.terms_hash.start_document()?;
 
         self.start_stored_fields(doc_state.doc_id)?;
+
+        let mut res = Ok(0);
         for field in doc {
-            field_count = unsafe { self.process_field(field, doc_state, field_gen, field_count)? };
-        }
-        // Finish each indexed field name seen in the document:
-        for i in 0..field_count {
-            let idx = self.fields[i];
-            self.field_hash[idx].finish(doc_state)?;
+            res = unsafe { self.process_field(field, doc_state, field_gen, field_count) };
+            if let Ok(count) = res {
+                field_count = count;
+            } else {
+                break;
+            }
         }
 
         self.finished_stored_fields()?;
 
-        self.terms_hash.finish_document(&mut self.field_infos)
+        match res {
+            Err(e) => bail!(
+                "process_document {} err={}",
+                doc_state.doc_id,
+                e.to_string()
+            ),
+            _ => {
+                // Finish each indexed field name seen in the document:
+                for i in 0..field_count {
+                    let idx = self.fields[i];
+                    self.field_hash[idx].finish(doc_state)?;
+                }
+
+                self.terms_hash.finish_document(&mut self.field_infos)?;
+
+                Ok(())
+            }
+        }
     }
 
     pub fn flush<DW>(
@@ -787,7 +807,6 @@ impl<T: TermsHashPerField> PerField<T> {
         unsafe { &*self.field_info }
     }
 
-    #[allow(clippy::mut_from_ref)]
     fn field_info_mut(&self) -> &mut FieldInfo {
         unsafe { &mut *self.field_info }
     }

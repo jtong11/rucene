@@ -57,7 +57,7 @@ use std::i32;
 use core::util::{DocId, IndexedContext, VariantValue};
 
 use core::search::query::AllDocsIterator;
-use core::search::{DocIterator, NO_MORE_DOCS};
+use core::search::DocIterator;
 use error::{ErrorKind::IllegalArgument, Result};
 
 pub struct FeatureResult {
@@ -87,7 +87,7 @@ pub trait Scorer: DocIterator {
     /// Initially invalid, until `DocIterator::next()` or
     /// `DocIterator::advance()` is called on the `iterator()`
     /// the first time, or when called from within `LeafCollector::collect`.
-    fn score(&mut self) -> Result<f32>;
+    fn score(&mut self) -> f64;
 
     fn score_context(&mut self) -> Result<IndexedContext> {
         unimplemented!()
@@ -99,7 +99,7 @@ pub trait Scorer: DocIterator {
 }
 
 impl Scorer for Box<dyn Scorer> {
-    fn score(&mut self) -> Result<f32> {
+    fn score(&mut self) -> f64 {
         (**self).score()
     }
 
@@ -113,57 +113,24 @@ impl Scorer for Box<dyn Scorer> {
 }
 
 impl DocIterator for Box<dyn Scorer> {
-    fn doc_id(&self) -> i32 {
+    fn doc_id(&self) -> DocId {
         (**self).doc_id()
     }
 
-    fn next(&mut self) -> Result<i32> {
+    fn next(&mut self) -> DocId {
         (**self).next()
     }
 
-    fn advance(&mut self, target: i32) -> Result<i32> {
+    fn advance(&mut self, target: DocId) -> DocId {
         (**self).advance(target)
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<i32> {
+    fn slow_advance(&mut self, target: DocId) -> DocId {
         (**self).slow_advance(target)
     }
 
     fn cost(&self) -> usize {
         (**self).cost()
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        (**self).matches()
-    }
-
-    fn match_cost(&self) -> f32 {
-        (**self).match_cost()
-    }
-
-    fn support_two_phase(&self) -> bool {
-        (**self).support_two_phase()
-    }
-
-    fn approximate_next(&mut self) -> Result<i32> {
-        (**self).approximate_next()
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<i32> {
-        (**self).approximate_advance(target)
-    }
-}
-
-/// helper function for doc iterator support two phase
-pub fn two_phase_next(scorer: &mut dyn Scorer) -> Result<DocId> {
-    let mut doc = scorer.doc_id();
-    loop {
-        if doc == NO_MORE_DOCS {
-            return Ok(NO_MORE_DOCS);
-        } else if scorer.matches()? {
-            return Ok(doc);
-        }
-        doc = scorer.approximate_next()?;
     }
 }
 
@@ -199,7 +166,7 @@ impl DocIteratorAsBits {
 
     pub fn all_doc(max_doc: i32) -> DocIteratorAsBits {
         let scorer = Box::new(ConstantScoreScorer::new(
-            1f32,
+            1f64,
             AllDocsIterator::new(max_doc),
             max_doc as usize,
         ));
@@ -235,7 +202,7 @@ impl DocIteratorAsBits {
         self.previous = index;
         let mut doc = self.iterator.doc_id();
         if doc < index {
-            doc = self.iterator.advance(index)?;
+            doc = self.iterator.advance(index);
         }
 
         self.previous_matched = index == doc;
@@ -253,13 +220,13 @@ impl DocIteratorAsBits {
 
 /// A constant-scoring `Scorer`
 pub struct ConstantScoreScorer<T: DocIterator> {
-    pub score: f32,
+    pub score: f64,
     pub iterator: T,
     pub cost: usize,
 }
 
 impl<T: DocIterator> ConstantScoreScorer<T> {
-    pub fn new(score: f32, iterator: T, cost: usize) -> ConstantScoreScorer<T> {
+    pub fn new(score: f64, iterator: T, cost: usize) -> ConstantScoreScorer<T> {
         ConstantScoreScorer {
             score,
             iterator,
@@ -269,8 +236,8 @@ impl<T: DocIterator> ConstantScoreScorer<T> {
 }
 
 impl<T: DocIterator> Scorer for ConstantScoreScorer<T> {
-    fn score(&mut self) -> Result<f32> {
-        Ok(self.score)
+    fn score(&mut self) -> f64 {
+        self.score
     }
 }
 
@@ -279,27 +246,19 @@ impl<T: DocIterator> DocIterator for ConstantScoreScorer<T> {
         self.iterator.doc_id()
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         self.iterator.next()
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         self.iterator.advance(target)
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: i32) -> DocId {
         self.iterator.slow_advance(target)
     }
 
     fn cost(&self) -> usize {
         self.cost
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        self.iterator.approximate_next()
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        self.iterator.approximate_advance(target)
     }
 }

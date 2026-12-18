@@ -319,7 +319,7 @@ pub struct FieldInvertState {
     pub offset: usize,
     pub max_term_frequency: u32,
     pub unique_term_count: u32,
-    pub boost: f32,
+    pub boost: f64,
 
     // we must track these across field instances (multi-valued case)
     pub last_start_offset: i32,
@@ -332,7 +332,7 @@ pub struct FieldInvertState {
 
 impl FieldInvertState {
     pub fn with_name(name: String) -> Self {
-        Self::new(name, 0, 0, 0, 0, 0.0f32)
+        Self::new(name, 0, 0, 0, 0, 0.0f64)
     }
 
     pub fn new(
@@ -341,7 +341,7 @@ impl FieldInvertState {
         length: i32,
         num_overlap: i32,
         offset: usize,
-        boost: f32,
+        boost: f64,
     ) -> Self {
         FieldInvertState {
             name,
@@ -364,7 +364,7 @@ impl FieldInvertState {
         self.offset = 0;
         self.max_term_frequency = 0;
         self.unique_term_count = 0;
-        self.boost = 1.0f32;
+        self.boost = 1.0f64;
         self.last_position = 0;
         self.last_start_offset = 0;
     }
@@ -751,8 +751,8 @@ impl Default for FieldNumbers {
 }
 
 struct FieldNumbersInner {
-    pub number_to_name: HashMap<u32, String>,
-    pub name_to_number: HashMap<String, u32>,
+    number_to_name: HashMap<u32, String>,
+    name_to_number: HashMap<String, u32>,
     // We use this to enforce that a given field never
     // changes DV type, even across segments / IndexWriter
     // sessions:
@@ -926,7 +926,7 @@ impl FieldNumbersInner {
     /// return true if the field_name exists in the map and is of the type of dv_type
     fn contains(&self, field_name: &str, dv_type: DocValuesType) -> bool {
         // used by IndexWriter.updateNumericDocValue
-        if !self.name_to_number.contains_key(field_name) {
+        if !self.doc_values_type.contains_key(field_name) {
             false
         } else {
             self.doc_values_type[field_name] == dv_type
@@ -952,11 +952,7 @@ impl FieldNumbersInner {
     }
 
     pub fn get_doc_values_type(&self, field_name: &str) -> Option<DocValuesType> {
-        if self.name_to_number.contains_key(field_name) {
-            Some(self.doc_values_type[field_name])
-        } else {
-            None
-        }
+        self.doc_values_type.get(field_name).cloned()
     }
 
     pub fn set_dimensions(

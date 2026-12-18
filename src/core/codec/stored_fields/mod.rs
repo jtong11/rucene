@@ -42,7 +42,7 @@ use core::store::directory::Directory;
 use core::store::io::IndexOutput;
 use core::util::{DocId, Numeric, VariantValue};
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 
 use core::store::IOContext;
 use std::any::Any;
@@ -107,9 +107,11 @@ impl<T: StoredFieldsReader + 'static> StoredFieldsReader for Arc<T> {
         visitor: &mut dyn StoredFieldVisitor,
     ) -> Result<()> {
         debug_assert_eq!(Arc::strong_count(self), 1);
-        Arc::get_mut(self)
-            .unwrap()
-            .visit_document_mut(doc_id, visitor)
+        if let Some(s) = Arc::get_mut(self) {
+            s.visit_document_mut(doc_id, visitor)
+        } else {
+            bail!(IllegalState("Arc::get_mut(self) is none!".into()))
+        }
     }
 
     fn get_merge_instance(&self) -> Result<Self> {
@@ -228,10 +230,13 @@ pub fn merge_store_fields<D: Directory, C: Codec, S: StoredFieldsWriter + 'stati
         writer.finish_document()?;
         doc_count += 1;
     }
-    writer.finish(
-        state.merge_field_infos.as_ref().unwrap().as_ref(),
-        doc_count as usize,
-    )?;
+
+    if let Some(merge_field_infos) = state.merge_field_infos.as_ref() {
+        writer.finish(merge_field_infos.as_ref(), doc_count as usize)?;
+    } else {
+        bail!(IllegalState("state.merge_field_infos is none!".into()));
+    }
+
     Ok(doc_count)
 }
 
@@ -262,13 +267,13 @@ impl<S: StoredFieldsWriter, R: StoredFieldsReader> StoredFieldsMergeSub<S, R> {
 }
 
 impl<S: StoredFieldsWriter, R: StoredFieldsReader> DocIdMergerSub for StoredFieldsMergeSub<S, R> {
-    fn next_doc(&mut self) -> Result<DocId> {
+    fn next_doc(&mut self) -> DocId {
         self.doc_id += 1;
-        Ok(if self.doc_id == self.max_doc {
+        if self.doc_id == self.max_doc {
             NO_MORE_DOCS
         } else {
             self.doc_id
-        })
+        }
     }
 
     fn base(&self) -> &DocIdMergerSubBase {
@@ -389,7 +394,7 @@ impl<S: StoredFieldsWriter> Fieldable for MergeVisitor<S> {
     fn field_type(&self) -> &FieldType {
         &STORE_FIELD_TYPE
     }
-    fn boost(&self) -> f32 {
+    fn boost(&self) -> f64 {
         1.0
     }
     fn field_data(&self) -> Option<&VariantValue> {

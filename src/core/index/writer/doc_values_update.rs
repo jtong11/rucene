@@ -1,16 +1,3 @@
-// Copyright 2019 Zhizhesihai (Beijing) Technology Limited.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 use core::codec::{Codec, PackedLongDocMap, PostingIteratorFlags};
 use core::codec::{Fields, SorterDocMap, TermIterator, Terms};
 use core::doc::{DocValuesType, Term};
@@ -395,12 +382,17 @@ where
                     iterator.next_dv_update();
                     return (doc_id, value);
                 }
-                let mut dvs = self
-                    .reader
-                    .get_sorted_numeric_doc_values(&iterator.field)
-                    .unwrap();
-                dvs.set_document(self.doc_id).unwrap_or(());
-                let value = dvs.value_at(0).unwrap_or(0);
+                let value = if let Ok(mut dvs) =
+                    self.reader.get_sorted_numeric_doc_values(&iterator.field)
+                {
+                    dvs.set_document(self.doc_id).unwrap_or(());
+                    dvs.value_at(0).unwrap_or(0)
+                } else if let Ok(dvs) = self.reader.get_numeric_doc_values(&iterator.field) {
+                    dvs.get(self.doc_id).unwrap_or(0)
+                } else {
+                    0
+                };
+
                 (self.doc_id, value)
             }
         }
@@ -440,7 +432,7 @@ where
                                 let mut doc_ids =
                                     it.postings_with_flags(PostingIteratorFlags::NONE)?;
                                 loop {
-                                    let doc_id = doc_ids.next()?;
+                                    let doc_id = doc_ids.next();
                                     if doc_id == NO_MORE_DOCS {
                                         break;
                                     }
@@ -484,7 +476,6 @@ where
                 if !updates.is_empty() {
                     // merge old & new doc values
                     if let Some(field) = field {
-                        let mut old_ndv = reader.get_sorted_numeric_doc_values(&field)?;
                         let mut i = 0;
                         let mut it = updates.iter();
                         loop {
@@ -494,9 +485,21 @@ where
                                 if i < doc_id {
                                     // old values
                                     for id in i..doc_id {
-                                        // let old_value = old_ndv.get(id).unwrap();
-                                        old_ndv.set_document(id)?;
-                                        let old_value = old_ndv.value_at(0).unwrap_or(0);
+                                        let old_value = match dv_type {
+                                            DocValuesType::Numeric => {
+                                                let old_ndv =
+                                                    reader.get_numeric_doc_values(&field)?;
+                                                old_ndv.get(id).unwrap_or(0)
+                                            }
+                                            DocValuesType::SortedNumeric => {
+                                                let mut old_ndv =
+                                                    reader.get_sorted_numeric_doc_values(&field)?;
+                                                old_ndv.set_document(id)?;
+                                                old_ndv.value_at(0).unwrap_or(0)
+                                            }
+                                            _ => 0,
+                                        };
+
                                         new_ndv.push((id, old_value));
                                         i += 1;
                                     }
@@ -507,9 +510,20 @@ where
                             } else if i > 0 {
                                 // old values
                                 while i < reader.max_docs() {
-                                    old_ndv.set_document(i)?;
-                                    let old_value = old_ndv.value_at(0).unwrap_or(0);
-                                    // let old_value = old_ndv.get(i).unwrap();
+                                    let old_value = match dv_type {
+                                        DocValuesType::Numeric => {
+                                            let old_ndv = reader.get_numeric_doc_values(&field)?;
+                                            old_ndv.get(i).unwrap_or(0)
+                                        }
+                                        DocValuesType::SortedNumeric => {
+                                            let mut old_ndv =
+                                                reader.get_sorted_numeric_doc_values(&field)?;
+                                            old_ndv.set_document(i)?;
+                                            old_ndv.value_at(0).unwrap_or(0)
+                                        }
+                                        _ => 0,
+                                    };
+
                                     new_ndv.push((i, old_value));
                                     i += 1;
                                 }
@@ -541,7 +555,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn merged_dvu_iterator_from_updates() {
+    fn test_merged_dvu_iterator_from_updates() {
         let updates = vec![(1, 100), (4, 200), (9, 1)];
         let mut mit = MergedDocValuesUpdatesIterator::from_updates("".into(), updates);
         assert_eq!(mit.next_dv_update(), (1, 100));
@@ -551,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn merged_dvu_iterator() {
+    fn test_merged_dvu_iterator() {
         let (v1, v2, v3) = prepare_data();
 
         let it;
@@ -564,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn join_dvu_iterator() {
+    fn test_join_dvu_iterator() {
         let (v1, v2, v3) = prepare_data();
 
         let ita;
@@ -584,6 +598,7 @@ mod tests {
     }
 
     type V = Vec<Arc<dyn DocValuesUpdate>>;
+
     fn prepare_data() -> (V, V, V) {
         let id_field: String = "id".into();
         let weight_field: String = "weight".into();
@@ -627,12 +642,6 @@ mod tests {
     fn run_data(mut it: MergedDocValuesUpdatesIterator) {
         let mut i = 1;
         while let Some(update) = it.next() {
-            println!(
-                "field: {}, id: {}, weight: {}",
-                update.field(),
-                std::str::from_utf8(&update.term().bytes).unwrap(),
-                update.numeric()
-            );
             assert_eq!(update.field().as_str(), "weight");
             assert_eq!(
                 format!("{}", i).as_str(),

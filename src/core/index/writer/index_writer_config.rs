@@ -70,6 +70,9 @@ pub struct IndexWriterConfig<C: Codec, MS: MergeScheduler, MP: MergePolicy> {
     pub open_mode: OpenMode,
     pub codec: Arc<C>,
     pub commit_on_close: bool,
+
+    pub dwpt_thread_num: usize,
+    pub flush_thread_num: usize,
 }
 
 impl Default for IndexWriterConfig<CodecEnum, SerialMergeScheduler, TieredMergePolicy> {
@@ -95,6 +98,8 @@ impl<C: Codec, MS: MergeScheduler, MP: MergePolicy> IndexWriterConfig<C, MS, MP>
             open_mode: OpenMode::CreateOrAppend,
             codec,
             commit_on_close: true,
+            dwpt_thread_num: num_cpus::get(),
+            flush_thread_num: 5.min(num_cpus::get() / 2),
         }
     }
 

@@ -37,6 +37,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 /// `DocumentsWriterPerThread` exceeds the
 /// `IndexWriterConfig#getRAMPerThreadHardLimitMB()` to prevent address
 /// space exhaustion.
+#[allow(dead_code)]
 pub struct DocumentsWriterFlushControl<
     D: Directory + Send + Sync + 'static,
     C: Codec,
@@ -101,7 +102,6 @@ impl<D: Directory + Send + Sync + 'static, C: Codec, MS: MergeScheduler, MP: Mer
         unsafe { &*self.per_thread_pool }
     }
 
-    #[allow(clippy::mut_from_ref)]
     unsafe fn flush_control_mut(
         &self,
         _l: &MutexGuard<FlushControlLock>,

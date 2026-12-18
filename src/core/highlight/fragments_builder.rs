@@ -16,10 +16,10 @@ use std::cmp::min;
 use std::collections::HashMap;
 
 use core::codec::Codec;
-use core::doc::{Fieldable, StoredField};
+use core::doc::StoredField;
 use core::highlight::{
     BoundaryScanner, DefaultEncoder, Encoder, FieldFragList, FragmentsBuilder,
-    SimpleBoundaryScanner, SubInfo, Toffs, WeightedFragInfo,
+    HighlightStoredField, SimpleBoundaryScanner, SubInfo, Toffs, WeightedFragInfo,
 };
 use core::index::reader::IndexReader;
 use core::util::DocId;
@@ -50,6 +50,7 @@ impl BaseFragmentsBuilder {
         }
     }
 
+    #[allow(dead_code)]
     fn fields<C: Codec>(
         &self,
         reader: &dyn IndexReader<Codec = C>,
@@ -66,11 +67,11 @@ impl BaseFragmentsBuilder {
     fn discrete_multi_value_highlighting(
         &self,
         frag_infos: &mut Vec<WeightedFragInfo>,
-        fields: &[StoredField],
+        fields: &Vec<HighlightStoredField>,
     ) -> Vec<WeightedFragInfo> {
         let mut field_name_to_frag_infos: HashMap<String, Vec<WeightedFragInfo>> = HashMap::new();
         for field in fields {
-            field_name_to_frag_infos.insert(String::from(field.field.name()), vec![]);
+            field_name_to_frag_infos.insert(field.field.to_string(), vec![]);
         }
 
         'fragInfos: for frag_info in frag_infos {
@@ -78,22 +79,21 @@ impl BaseFragmentsBuilder {
             let mut field_end = 0i32;
 
             for field in fields {
-                let string_value = format!("{}", field.field.field_data().unwrap());
-                if string_value.is_empty() {
+                if field.value.is_empty() {
                     field_end += 1;
                     continue;
                 }
 
                 field_start = field_end;
                 // + 1 for going to next field with same name.
-                field_end += string_value.chars().count() as i32 + 1;
+                field_end += field.value.chars().count() as i32 + 1;
 
                 if frag_info.start_offset >= field_start
                     && frag_info.end_offset >= field_start
                     && frag_info.start_offset <= field_end
                     && frag_info.end_offset <= field_end
                 {
-                    if let Some(ref mut x) = field_name_to_frag_infos.get_mut(field.field.name()) {
+                    if let Some(ref mut x) = field_name_to_frag_infos.get_mut(&field.field) {
                         x.push(frag_info.clone())
                     }
 
@@ -199,7 +199,7 @@ impl BaseFragmentsBuilder {
 
                 let weighted_frag_info =
                     WeightedFragInfo::new(sub_infos, boost, frag_start, frag_end);
-                if let Some(ref mut x) = field_name_to_frag_infos.get_mut(field.field.name()) {
+                if let Some(ref mut x) = field_name_to_frag_infos.get_mut(&field.field) {
                     x.push(weighted_frag_info)
                 }
             }
@@ -223,7 +223,7 @@ impl BaseFragmentsBuilder {
         &self,
         buffer: &mut String,
         index: &mut Vec<i32>,
-        values: &[StoredField],
+        values: &[HighlightStoredField],
         frag_info: &WeightedFragInfo,
         pre_tags: &[String],
         post_tags: &[String],
@@ -292,23 +292,23 @@ impl BaseFragmentsBuilder {
         &self,
         buffer: &mut String,
         index: &mut Vec<i32>,
-        values: &[StoredField],
+        values: &[HighlightStoredField],
         start_offset: i32,
         end_offset: i32,
         modified_start_offset: &mut Vec<i32>,
     ) -> Result<String> {
         while (buffer.chars().count() as i32) < end_offset && index[0] < (values.len() as i32) {
             let i = index[0];
-            buffer.push_str(format!("{}", values[i as usize].field.field_data().unwrap()).as_str());
+            buffer.push_str(values[i as usize].value.as_str());
             index[0] += 1;
             buffer.push(self.multi_valued_separator);
         }
 
-        let mut buffer_len = buffer.chars().count() as i32;
+        let buffer_len = buffer.chars().count() as i32;
         // we added the multi value char to the last buffer, ignore it
-        if values[index[0] as usize - 1].field.field_type().tokenized() {
-            buffer_len -= 1;
-        }
+        // if values[index[0] as usize - 1].field.field_type().tokenized() {
+        //     buffer_len -= 1;
+        // }
 
         let mut start_offset = start_offset;
         let eo = if buffer_len < end_offset {
@@ -355,9 +355,9 @@ impl BaseFragmentsBuilder {
 impl FragmentsBuilder for BaseFragmentsBuilder {
     fn create_fragments<C: Codec>(
         &self,
-        reader: &dyn IndexReader<Codec = C>,
-        doc_id: DocId,
-        field_name: &str,
+        _reader: &dyn IndexReader<Codec = C>,
+        _doc_id: DocId,
+        stored_field: HighlightStoredField,
         field_frag_list: &mut dyn FieldFragList,
         pre_tags: Option<&[String]>,
         post_tags: Option<&[String]>,
@@ -389,13 +389,12 @@ impl FragmentsBuilder for BaseFragmentsBuilder {
 
         assert!(
             max_num_fragments > 0,
-            format!(
-                "maxNumFragments({}) must be positive number.",
-                max_num_fragments
-            )
+            "maxNumFragments({}) must be positive number.",
+            max_num_fragments
         );
 
-        let values = self.fields(reader, doc_id, field_name)?;
+        // let values = self.fields(reader, doc_id, field_name)?;
+        let values = vec![stored_field];
         if values.is_empty() {
             Ok(vec![])
         } else {

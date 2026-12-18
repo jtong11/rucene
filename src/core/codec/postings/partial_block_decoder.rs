@@ -1,22 +1,8 @@
-// Copyright 2019 Zhizhesihai (Beijing) Technology Limited.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 use core::codec::postings::MAX_ENCODED_SIZE;
 use core::store::io::IndexInput;
 use core::util::packed::Format;
 use error::Result;
 use std::convert::TryInto;
-use std::intrinsics::unlikely;
 
 pub struct PartialBlockDecoder {
     encoded: [u8; MAX_ENCODED_SIZE + 8],
@@ -67,7 +53,7 @@ impl PartialBlockDecoder {
 
     #[inline(always)]
     pub fn get(&mut self, index: usize) -> i32 {
-        if unlikely(self.is_single) {
+        if self.is_single {
             self.data as i32
         } else {
             match self.format {
@@ -90,7 +76,7 @@ impl PartialBlockDecoder {
 
     #[inline(always)]
     pub fn next(&mut self) -> i32 {
-        if unlikely(self.is_single) {
+        if self.is_single {
             self.data as i32
         } else {
             match self.format {

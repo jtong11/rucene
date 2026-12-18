@@ -15,7 +15,7 @@ use core::codec::Codec;
 use core::index::reader::LeafReaderContext;
 use core::search::explanation::Explanation;
 use core::search::query::{Query, TermQuery, Weight};
-use core::search::scorer::{two_phase_next, ConstantScoreScorer, Scorer};
+use core::search::scorer::{ConstantScoreScorer, Scorer};
 use core::search::searcher::SearchPlanBuilder;
 use core::search::{DocIterator, NO_MORE_DOCS};
 use core::util::DocId;
@@ -52,15 +52,15 @@ impl fmt::Display for MatchAllDocsQuery {
 }
 
 struct MatchAllDocsWeight {
-    weight: f32,
-    norm: f32,
+    weight: f64,
+    norm: f64,
 }
 
 impl Default for MatchAllDocsWeight {
     fn default() -> Self {
         MatchAllDocsWeight {
-            weight: 0f32,
-            norm: 1f32,
+            weight: 0f64,
+            norm: 1f64,
         }
     }
 }
@@ -82,12 +82,12 @@ impl<C: Codec> Weight<C> for MatchAllDocsWeight {
         MATCH_ALL
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.norm = norm;
         self.weight = norm * boost;
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.weight * self.weight
     }
 
@@ -128,8 +128,8 @@ impl AllDocsIterator {
 }
 
 impl Scorer for AllDocsIterator {
-    fn score(&mut self) -> Result<f32> {
-        Ok(1f32)
+    fn score(&mut self) -> f64 {
+        1.0f64
     }
 }
 
@@ -138,18 +138,18 @@ impl DocIterator for AllDocsIterator {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         let target = self.doc + 1;
         self.advance(target)
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         self.doc = if target >= self.max_doc {
             NO_MORE_DOCS
         } else {
             target
         };
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -165,15 +165,15 @@ pub const CONSTANT: &str = "constant";
 /// It therefore simply strips of all scores and always returns 1.
 pub struct ConstantScoreQuery<C: Codec> {
     pub query: Box<dyn Query<C>>,
-    boost: f32,
+    boost: f64,
 }
 
 impl<C: Codec> ConstantScoreQuery<C> {
     pub fn new(query: Box<dyn Query<C>>) -> ConstantScoreQuery<C> {
-        ConstantScoreQuery { query, boost: 0f32 }
+        ConstantScoreQuery { query, boost: 0f64 }
     }
 
-    pub fn with_boost(query: Box<dyn Query<C>>, boost: f32) -> ConstantScoreQuery<C> {
+    pub fn with_boost(query: Box<dyn Query<C>>, boost: f64) -> ConstantScoreQuery<C> {
         ConstantScoreQuery { query, boost }
     }
 
@@ -217,16 +217,16 @@ impl<C: Codec> Query<C> for ConstantScoreQuery<C> {
 
 struct ConstantScoreWeight<C: Codec> {
     sub_weight: Box<dyn Weight<C>>,
-    query_norm: f32,
-    query_weight: f32,
+    query_norm: f64,
+    query_weight: f64,
 }
 
 impl<C: Codec> ConstantScoreWeight<C> {
-    pub fn new(sub_weight: Box<dyn Weight<C>>, boost: f32) -> ConstantScoreWeight<C> {
+    pub fn new(sub_weight: Box<dyn Weight<C>>, boost: f64) -> ConstantScoreWeight<C> {
         ConstantScoreWeight {
             sub_weight,
             query_weight: boost,
-            query_norm: 1.0f32,
+            query_norm: 1.0f64,
         }
     }
 }
@@ -249,12 +249,12 @@ impl<C: Codec> Weight<C> for ConstantScoreWeight<C> {
         CONSTANT
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.query_weight = norm * boost;
         self.query_norm = norm;
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.query_weight * self.query_weight
     }
 
@@ -264,11 +264,7 @@ impl<C: Codec> Weight<C> for ConstantScoreWeight<C> {
 
     fn explain(&self, reader: &LeafReaderContext<'_, C>, doc: DocId) -> Result<Explanation> {
         let exists = if let Some(mut iterator) = self.sub_weight.create_scorer(reader)? {
-            if iterator.support_two_phase() {
-                two_phase_next(iterator.as_mut())? == doc && iterator.matches()?
-            } else {
-                iterator.advance(doc)? == doc
-            }
+            iterator.advance(doc) == doc
         } else {
             false
         };
@@ -286,7 +282,7 @@ impl<C: Codec> Weight<C> for ConstantScoreWeight<C> {
         } else {
             Ok(Explanation::new(
                 false,
-                0.0f32,
+                0.0f64,
                 format!("{} doesn't match id {}", self.sub_weight, doc),
                 vec![],
             ))
@@ -301,5 +297,209 @@ impl<C: Codec> fmt::Display for ConstantScoreWeight<C> {
             "ConstantScoreWeight(sub_weight: {}, query_weight: {}, query_norm: {})",
             self.sub_weight, self.query_weight, self.query_norm
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_constant_score_query() {
+        // create index directory
+        let dir_name = "/tmp/constant_score_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "one";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "two";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "three four";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let match_all_query = MatchAllDocsQuery;
+            let constant_score_query = ConstantScoreQuery::new(Box::new(match_all_query));
+            println!("constant_score_query = {}", constant_score_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&constant_score_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+
+            let constant_socre_weight = constant_score_query
+                .create_weight(&index_searcher, true)
+                .unwrap();
+            println!("constant_score_weight = {}", constant_socre_weight);
+            let reader = writer.get_reader(true, false).unwrap();
+            for reader in reader.leaves() {
+                let explanation = constant_socre_weight
+                    .explain(&reader, 0)
+                    .unwrap()
+                    .to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = constant_socre_weight.query_type();
+            assert_eq!(query_type, "constant");
+            let needs_scores = constant_socre_weight.needs_scores();
+            assert_eq!(needs_scores, false);
+        }
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_match_all_query() {
+        // create index directory
+        let dir_name = "/tmp/match_all_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "one";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "two";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "three four";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let match_all_query = MatchAllDocsQuery;
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&match_all_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+
+            let match_all_weight = match_all_query
+                .create_weight(&index_searcher, true)
+                .unwrap();
+            println!("match_all_weight = {}", match_all_weight);
+            let reader = writer.get_reader(true, false).unwrap();
+            for reader in reader.leaves() {
+                let explanation = match_all_weight.explain(&reader, 0).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = match_all_weight.query_type();
+            assert_eq!(query_type, "match_all");
+            let needs_scores = match_all_weight.needs_scores();
+            assert_eq!(needs_scores, false);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

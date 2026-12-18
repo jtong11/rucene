@@ -20,7 +20,7 @@ use core::search::{DocIterator, Payload};
 use core::util::external::BinaryHeapPub;
 use core::util::DocId;
 
-use error::ErrorKind::UnsupportedOperation;
+use error::ErrorKind::{IllegalState, UnsupportedOperation};
 use error::Result;
 
 use std::cmp::Ordering;
@@ -226,17 +226,21 @@ impl<T: TermIterator> MultiTermIterator<T> {
         self.queue.queue.clear();
         for mut term_index in term_iter_index {
             debug_assert!(term_index.terms.is_some());
-            if let Some(term) = term_index.terms.as_mut().unwrap().next()? {
-                let iter = term_index.take_terms();
-                self.subs[term_index.sub_index].reset(iter, term);
-                self.queue.queue.push(TIWSRefWithIndex::new(
-                    &mut self.subs[term_index.sub_index],
-                    term_index.sub_index,
-                ));
-                self.current_subs_indexes[self.num_subs] = term_index.sub_index;
-                self.num_subs += 1;
+            if let Some(terms) = term_index.terms.as_mut() {
+                if let Some(term) = terms.next()? {
+                    let iter = term_index.take_terms();
+                    self.subs[term_index.sub_index].reset(iter, term);
+                    self.queue.queue.push(TIWSRefWithIndex::new(
+                        &mut self.subs[term_index.sub_index],
+                        term_index.sub_index,
+                    ));
+                    self.current_subs_indexes[self.num_subs] = term_index.sub_index;
+                    self.num_subs += 1;
+                } else {
+                    // field has no terms
+                }
             } else {
-                // field has no terms
+                info!("term_index.terms is none");
             }
         }
         //        if self.queue.queue.is_empty() {
@@ -262,13 +266,20 @@ impl<T: TermIterator> MultiTermIterator<T> {
         for _ in 0..self.num_top {
             let should_pop;
             {
-                let top = self.queue.queue.peek_mut().unwrap();
-                if let Some(cur) = top.slice().terms.as_mut().unwrap().next()? {
-                    should_pop = false;
-                    top.slice().current = cur;
+                let top = match self.queue.queue.peek_mut() {
+                    Some(top) => top,
+                    _ => bail!(IllegalState("queue.top is none".into())),
+                };
+                if let Some(terms) = top.slice_mut().terms.as_mut() {
+                    if let Some(cur) = terms.next()? {
+                        should_pop = false;
+                        top.slice_mut().current = cur;
+                    } else {
+                        should_pop = true;
+                        top.slice_mut().current.clear();
+                    }
                 } else {
-                    should_pop = true;
-                    top.slice().current.clear();
+                    bail!(IllegalState("top.terms is none".into()));
                 }
             }
             if should_pop {
@@ -347,22 +358,20 @@ impl<T: TermIterator> TermIterator for MultiTermIterator<T> {
                     false
                 }
             } else {
-                self.subs[cur_index]
-                    .terms
-                    .as_mut()
-                    .unwrap()
-                    .seek_exact(text)?
+                if let Some(terms) = self.subs[cur_index].terms.as_mut() {
+                    terms.seek_exact(text)?
+                } else {
+                    bail!(IllegalState("terms is none".into()))
+                }
             };
 
             if status {
                 self.top_indexes[self.num_top] = cur_index;
                 self.num_top += 1;
-                let term = self.subs[cur_index]
-                    .terms
-                    .as_mut()
-                    .unwrap()
-                    .term()?
-                    .to_vec();
+                let term = match self.subs[cur_index].terms.as_mut() {
+                    Some(terms) => terms.term()?.to_vec(),
+                    _ => bail!(IllegalState("terms is none".into())),
+                };
                 self.subs[cur_index].current = term.clone();
                 self.current = term;
                 self.current_is_none = false;
@@ -406,22 +415,20 @@ impl<T: TermIterator> TermIterator for MultiTermIterator<T> {
                     SeekStatus::End
                 }
             } else {
-                self.subs[cur_index]
-                    .terms
-                    .as_mut()
-                    .unwrap()
-                    .seek_ceil(text)?
+                if let Some(terms) = self.subs[cur_index].terms.as_mut() {
+                    terms.seek_ceil(text)?
+                } else {
+                    bail!(IllegalState("terms is none".into()))
+                }
             };
 
             if status == SeekStatus::Found {
                 self.top_indexes[self.num_top] = cur_index;
                 self.num_top += 1;
-                let term = self.subs[cur_index]
-                    .terms
-                    .as_mut()
-                    .unwrap()
-                    .term()?
-                    .to_vec();
+                let term = match self.subs[cur_index].terms.as_mut() {
+                    Some(terms) => terms.term()?.to_vec(),
+                    _ => bail!(IllegalState("terms is none".into())),
+                };
                 self.subs[cur_index].current = term.clone();
                 self.current = term;
                 self.current_is_none = false;
@@ -429,12 +436,10 @@ impl<T: TermIterator> TermIterator for MultiTermIterator<T> {
                     .queue
                     .push(TIWSRefWithIndex::new(&mut self.subs[cur_index], cur_index));
             } else if status == SeekStatus::NotFound {
-                let term = self.subs[cur_index]
-                    .terms
-                    .as_mut()
-                    .unwrap()
-                    .term()?
-                    .to_vec();
+                let term = match self.subs[cur_index].terms.as_mut() {
+                    Some(terms) => terms.term()?.to_vec(),
+                    _ => bail!(IllegalState("terms is none".into())),
+                };
                 debug_assert!(!term.is_empty());
                 self.subs[cur_index].current = term;
                 self.queue
@@ -488,11 +493,10 @@ impl<T: TermIterator> TermIterator for MultiTermIterator<T> {
     fn total_term_freq(&mut self) -> Result<i64> {
         let mut sum = 0;
         for i in 0..self.num_top {
-            let v = self.subs[self.top_indexes[i]]
-                .terms
-                .as_mut()
-                .unwrap()
-                .total_term_freq()?;
+            let v = match self.subs[self.top_indexes[i]].terms.as_mut() {
+                Some(terms) => terms.total_term_freq()?,
+                _ => bail!(IllegalState("terms is none".into())),
+            };
             if v == -1 {
                 return Ok(v);
             }
@@ -513,11 +517,10 @@ impl<T: TermIterator> TermIterator for MultiTermIterator<T> {
             let index = self.top_indexes[i];
 
             debug_assert!(self.subs[index].index < self.subs.len());
-            let sub_posting = self.subs[index]
-                .terms
-                .as_mut()
-                .unwrap()
-                .postings_with_flags(flags)?;
+            let sub_posting = match self.subs[index].terms.as_mut() {
+                Some(terms) => terms.postings_with_flags(flags)?,
+                _ => bail!(IllegalState("terms is none".into())),
+            };
             sub_docs.push(IterWithSlice::new(sub_posting, self.subs[index].sub_slice));
             upto += 1;
         }
@@ -579,8 +582,11 @@ impl<T: TermIterator> TIWSRefWithIndex<T> {
         TIWSRefWithIndex { term_slice, index }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn slice(&self) -> &mut TermIteratorWithSlice<T> {
+    fn slice(&self) -> &TermIteratorWithSlice<T> {
+        unsafe { &*self.term_slice }
+    }
+
+    fn slice_mut(&self) -> &mut TermIteratorWithSlice<T> {
         unsafe { &mut *self.term_slice }
     }
 }
@@ -765,7 +771,7 @@ impl<T: PostingIterator> MultiPostingIterEnum<T> {
 }
 
 impl<T: PostingIterator> PostingIterator for MultiPostingIterEnum<T> {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         match self {
             MultiPostingIterEnum::Multi(i) => i.freq(),
             MultiPostingIterEnum::Raw(i) => i.freq(),
@@ -773,7 +779,7 @@ impl<T: PostingIterator> PostingIterator for MultiPostingIterEnum<T> {
         }
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         match self {
             MultiPostingIterEnum::Multi(i) => i.next_position(),
             MultiPostingIterEnum::Raw(i) => i.next_position(),
@@ -781,7 +787,7 @@ impl<T: PostingIterator> PostingIterator for MultiPostingIterEnum<T> {
         }
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         match self {
             MultiPostingIterEnum::Multi(i) => i.start_offset(),
             MultiPostingIterEnum::Raw(i) => i.start_offset(),
@@ -789,7 +795,7 @@ impl<T: PostingIterator> PostingIterator for MultiPostingIterEnum<T> {
         }
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn end_offset(&self) -> i32 {
         match self {
             MultiPostingIterEnum::Multi(i) => i.end_offset(),
             MultiPostingIterEnum::Raw(i) => i.end_offset(),
@@ -797,7 +803,7 @@ impl<T: PostingIterator> PostingIterator for MultiPostingIterEnum<T> {
         }
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         match self {
             MultiPostingIterEnum::Multi(i) => i.payload(),
             MultiPostingIterEnum::Raw(i) => i.payload(),
@@ -815,7 +821,7 @@ impl<T: PostingIterator> DocIterator for MultiPostingIterEnum<T> {
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         match self {
             MultiPostingIterEnum::Multi(i) => i.next(),
             MultiPostingIterEnum::Raw(i) => i.next(),
@@ -823,7 +829,7 @@ impl<T: PostingIterator> DocIterator for MultiPostingIterEnum<T> {
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: i32) -> DocId {
         match self {
             MultiPostingIterEnum::Multi(i) => i.advance(target),
             MultiPostingIterEnum::Raw(i) => i.advance(target),
@@ -831,7 +837,7 @@ impl<T: PostingIterator> DocIterator for MultiPostingIterEnum<T> {
         }
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: i32) -> DocId {
         match self {
             MultiPostingIterEnum::Multi(i) => i.slow_advance(target),
             MultiPostingIterEnum::Raw(i) => i.slow_advance(target),
@@ -844,38 +850,6 @@ impl<T: PostingIterator> DocIterator for MultiPostingIterEnum<T> {
             MultiPostingIterEnum::Multi(i) => i.cost(),
             MultiPostingIterEnum::Raw(i) => i.cost(),
             MultiPostingIterEnum::Empty(i) => i.cost(),
-        }
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        match self {
-            MultiPostingIterEnum::Multi(i) => i.matches(),
-            MultiPostingIterEnum::Raw(i) => i.matches(),
-            MultiPostingIterEnum::Empty(i) => i.matches(),
-        }
-    }
-
-    fn match_cost(&self) -> f32 {
-        match self {
-            MultiPostingIterEnum::Multi(i) => i.match_cost(),
-            MultiPostingIterEnum::Raw(i) => i.match_cost(),
-            MultiPostingIterEnum::Empty(i) => i.match_cost(),
-        }
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        match self {
-            MultiPostingIterEnum::Multi(i) => i.approximate_next(),
-            MultiPostingIterEnum::Raw(i) => i.approximate_next(),
-            MultiPostingIterEnum::Empty(i) => i.approximate_next(),
-        }
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        match self {
-            MultiPostingIterEnum::Multi(i) => i.approximate_advance(target),
-            MultiPostingIterEnum::Raw(i) => i.approximate_advance(target),
-            MultiPostingIterEnum::Empty(i) => i.approximate_advance(target),
         }
     }
 }

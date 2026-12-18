@@ -394,9 +394,11 @@ impl<P: MutablePointsReader> UtilMSBIntroSorter<P> {
         }
     }
 
-    #[inline]
-    #[allow(clippy::mut_from_ref)]
-    fn reader(&self) -> &mut P {
+    fn reader(&self) -> &P {
+        unsafe { &*self.reader }
+    }
+
+    fn reader_mut(&mut self) -> &mut P {
         unsafe { &mut *self.reader }
     }
 }
@@ -418,7 +420,7 @@ impl<P: MutablePointsReader> MSBSorter for UtilMSBIntroSorter<P> {
     }
 
     fn msb_swap(&mut self, i: i32, j: i32) {
-        self.reader().swap(i, j);
+        self.reader_mut().swap(i, j);
     }
 
     fn fallback_sorter(&mut self, k: i32) -> UtilMSBIntroSorter<P> {
@@ -438,7 +440,7 @@ impl<P: MutablePointsReader> Sorter for UtilMSBIntroSorter<P> {
     }
 
     fn swap(&mut self, i: i32, j: i32) {
-        self.reader().swap(i, j)
+        self.reader_mut().swap(i, j)
     }
 
     fn sort(&mut self, from: i32, to: i32) {

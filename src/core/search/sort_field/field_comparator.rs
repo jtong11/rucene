@@ -24,7 +24,7 @@ use std::fmt;
 #[derive(Copy, Clone, Debug)]
 pub enum ComparatorValue {
     Doc(DocId),
-    Score(f32), // this is only used in RelevanceComparator
+    Score(f64), // this is only used in RelevanceComparator
 }
 
 impl ComparatorValue {
@@ -51,7 +51,7 @@ impl ComparatorValue {
         }
     }
 
-    fn score(self) -> f32 {
+    fn score(self) -> f64 {
         debug_assert!(self.is_score());
         if let ComparatorValue::Score(s) = self {
             s
@@ -63,7 +63,7 @@ impl ComparatorValue {
     pub fn as_variant(self) -> VariantValue {
         match self {
             ComparatorValue::Doc(d) => VariantValue::Int(d),
-            ComparatorValue::Score(s) => VariantValue::Float(s),
+            ComparatorValue::Score(s) => VariantValue::Double(s),
         }
     }
 }
@@ -232,17 +232,17 @@ impl fmt::Display for FieldComparatorEnum {
 /// secondarily by ascending doc_id, performance is faster using
 /// `TopScoreDocCollector` directly.
 pub struct RelevanceComparator {
-    scores: Vec<f32>,
-    bottom: f32,
+    scores: Vec<f64>,
+    bottom: f64,
 }
 
 impl RelevanceComparator {
     pub fn new(num_hits: usize) -> RelevanceComparator {
-        let scores = vec![0f32; num_hits];
+        let scores = vec![0f64; num_hits];
 
         RelevanceComparator {
             scores,
-            bottom: 0f32,
+            bottom: 0f64,
         }
     }
 }
@@ -255,7 +255,7 @@ impl FieldComparator for RelevanceComparator {
     }
 
     fn value(&self, slot: usize) -> VariantValue {
-        VariantValue::Float(self.scores[slot])
+        VariantValue::Double(self.scores[slot])
     }
 
     fn set_bottom(&mut self, slot: usize) {
@@ -529,13 +529,13 @@ mod tests {
     fn test_relevance_comparator() {
         let mut comparator = RelevanceComparator::new(3);
         {
-            comparator.copy(0, ComparatorValue::Score(1f32)).unwrap();
-            comparator.copy(1, ComparatorValue::Score(2f32)).unwrap();
-            comparator.copy(2, ComparatorValue::Score(3f32)).unwrap();
+            comparator.copy(0, ComparatorValue::Score(1f64)).unwrap();
+            comparator.copy(1, ComparatorValue::Score(2f64)).unwrap();
+            comparator.copy(2, ComparatorValue::Score(3f64)).unwrap();
         }
 
         assert_eq!(comparator.compare(0, 1), Ordering::Greater);
-        assert_eq!(comparator.value(1), VariantValue::Float(2f32));
+        assert_eq!(comparator.value(1), VariantValue::Double(2f64));
 
         {
             comparator.set_bottom(2);
@@ -543,7 +543,7 @@ mod tests {
 
         assert_eq!(
             comparator
-                .compare_bottom(ComparatorValue::Score(10f32))
+                .compare_bottom(ComparatorValue::Score(10f64))
                 .unwrap(),
             Ordering::Greater
         );

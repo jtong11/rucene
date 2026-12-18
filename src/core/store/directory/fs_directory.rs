@@ -69,6 +69,8 @@ impl FSDirectory {
             let path = dir.join(name);
             if let Err(e) = fs::remove_file(path.clone()) {
                 info!("delete_pending_files {:?} failed. {}", path, e.to_string());
+            } else {
+                info!("delete file {:?}", path);
             }
             deleted_set.insert(name.clone());
         }

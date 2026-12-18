@@ -11,9 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::binary_heap::BinaryHeap;
-use std::f32;
-use std::mem;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::usize;
 
@@ -25,12 +22,82 @@ use core::search::sort_field::{ScoreDoc, ScoreDocHit, TopDocs, TopScoreDocs};
 use core::util::DocId;
 use error::{ErrorKind::IllegalState, Result, ResultExt};
 
+/// Fast TopN Computation
+///
+/// For TopN == 0, it will be relative expensive.
+pub struct TopNComputer {
+    buffer: Vec<ScoreDoc>,
+    top_n: usize,
+    pub threshold: Option<f64>,
+}
+
+impl TopNComputer {
+    /// Create a new `TopNComputer`.
+    /// Internally it will allocate a buffer of size `2 * top_n`.
+    pub fn new(top_n: usize) -> Self {
+        let vec_cap = top_n.max(1) * 2;
+        TopNComputer {
+            buffer: Vec::with_capacity(vec_cap),
+            top_n,
+            threshold: None,
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, doc: ScoreDoc) -> bool {
+        if let Some(last_median) = self.threshold.clone() {
+            if doc.score < last_median {
+                return false;
+            }
+        }
+        if self.buffer.len() == self.buffer.capacity() {
+            let median = self.truncate_top_n();
+            self.threshold = Some(median);
+        }
+
+        // This is faster since it avoids the buffer resizing to be inlined from vec.push()
+        // (this is in the hot path)
+        // TODO: Replace with `push_within_capacity` when it's stabilized
+        let uninit = self.buffer.spare_capacity_mut();
+        // This cannot panic, because we truncate_median will at least remove one element, since
+        // the min capacity is 2.
+        uninit[0].write(doc);
+        // This is safe because it would panic in the line above
+        unsafe {
+            self.buffer.set_len(self.buffer.len() + 1);
+        }
+
+        true
+    }
+
+    #[inline(never)]
+    fn truncate_top_n(&mut self) -> f64 {
+        // Use select_nth_unstable to find the top nth score
+        let (_, median_el, _) = self.buffer.select_nth_unstable(self.top_n);
+
+        let median_score = median_el.score.clone();
+        // Remove all elements below the top_n
+        self.buffer.truncate(self.top_n);
+
+        median_score
+    }
+
+    // called only once
+    pub fn pop_sorted_vec(&mut self) -> Vec<ScoreDoc> {
+        if self.buffer.len() > self.top_n {
+            self.truncate_top_n();
+        }
+        self.buffer.sort_unstable();
+        std::mem::replace(&mut self.buffer, vec![])
+    }
+}
+
 struct TopDocsBaseCollector {
     /// The priority queue which holds the top documents. Note that different
     /// implementations of PriorityQueue give different meaning to 'top documents'.
     /// HitQueue for example aggregates the top scoring documents, while other PQ
     /// implementations may hold documents sorted by other criteria.
-    pq: BinaryHeap<ScoreDoc>,
+    pq: TopNComputer,
 
     estimated_hits: usize,
 
@@ -42,7 +109,7 @@ struct TopDocsBaseCollector {
 
 impl TopDocsBaseCollector {
     fn new(estimated_hits: usize) -> Self {
-        let pq = BinaryHeap::with_capacity(estimated_hits);
+        let pq = TopNComputer::new(estimated_hits);
         Self {
             pq,
             estimated_hits,
@@ -53,26 +120,22 @@ impl TopDocsBaseCollector {
 
     /// Returns the top docs that were collected by this collector.
     fn top_docs(&mut self) -> TopDocs {
-        let size = self.total_hits.min(self.pq.len());
+        let mut docs = self.pq.pop_sorted_vec();
+
+        let size = self.total_hits.min(docs.len());
         let mut score_docs = Vec::with_capacity(size);
 
         for _ in 0..size {
-            score_docs.push(ScoreDocHit::Score(self.pq.pop().unwrap()));
+            score_docs.push(ScoreDocHit::Score(docs.pop().unwrap()));
         }
 
         score_docs.reverse();
+
         TopDocs::Score(TopScoreDocs::new(self.total_hits, score_docs))
     }
 
-    fn add_doc(&mut self, doc_id: DocId, score: f32) {
-        if self.pq.len() < self.estimated_hits {
-            let score_doc = ScoreDoc::new(doc_id, score);
-            self.pq.push(score_doc);
-        } else if let Some(mut doc) = self.pq.peek_mut() {
-            if doc.score < score {
-                doc.reset(doc_id, score);
-            }
-        }
+    fn add_doc(&mut self, doc: DocId, score: f64) -> bool {
+        self.pq.push(ScoreDoc { doc, score })
     }
 }
 
@@ -81,16 +144,14 @@ impl Collector for TopDocsBaseCollector {
         true
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, doc: i32, scorer: &mut S) -> Result<()> {
-        let score = scorer.score()?;
-        debug_assert!((score - f32::NEG_INFINITY).abs() >= f32::EPSILON);
+    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S) {
+        let score = scorer.score();
+        debug_assert!((score - f64::NEG_INFINITY).abs() >= f64::EPSILON);
         debug_assert!(!score.is_nan());
 
         let id = doc + self.cur_doc_base;
         self.add_doc(id, score);
         self.total_hits += 1;
-
-        Ok(())
     }
 }
 
@@ -118,7 +179,7 @@ impl TopDocsCollector {
         self.base.top_docs()
     }
 
-    fn add_doc(&mut self, doc_id: DocId, score: f32) {
+    fn add_doc(&mut self, doc_id: DocId, score: f64) -> bool {
         self.base.add_doc(doc_id, score)
     }
 }
@@ -163,7 +224,9 @@ impl SearchCollector for TopDocsCollector {
             while let Ok(docs) = receiver.recv() {
                 self.base.total_hits += docs.total_hits;
                 for doc in docs.docs {
-                    self.add_doc(doc.doc, doc.score);
+                    if !self.add_doc(doc.doc, doc.score) {
+                        break;
+                    }
                 }
             }
         }
@@ -177,7 +240,7 @@ impl Collector for TopDocsCollector {
         true
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S) -> Result<()> {
+    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S) {
         self.base.collect(doc, scorer)
     }
 }
@@ -201,10 +264,9 @@ impl TopDocsLeafCollector {
 impl ParallelLeafCollector for TopDocsLeafCollector {
     /// may do clean up and notify parent that leaf is ended
     fn finish_leaf(&mut self) -> Result<()> {
-        let docs = mem::replace(&mut self.collector.pq, BinaryHeap::new());
         let top_docs = LeafTopDocs {
             // the doc is not sorted, but this is ok.
-            docs: docs.into_vec(),
+            docs: self.collector.pq.pop_sorted_vec(),
             total_hits: self.collector.total_hits,
         };
         self.channel
@@ -218,7 +280,7 @@ impl Collector for TopDocsLeafCollector {
         true
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, doc: i32, scorer: &mut S) -> Result<()> {
+    fn collect<S: Scorer + ?Sized>(&mut self, doc: i32, scorer: &mut S) {
         self.collector.collect(doc, scorer)
     }
 }
@@ -244,9 +306,9 @@ mod tests {
         {
             collector.set_next_reader(&leaf_reader_context[0]).unwrap();
             loop {
-                let doc = scorer.next().unwrap();
+                let doc = scorer.next();
                 if doc != NO_MORE_DOCS {
-                    collector.collect(doc, &mut scorer).unwrap();
+                    collector.collect(doc, &mut scorer);
                 } else {
                     break;
                 }

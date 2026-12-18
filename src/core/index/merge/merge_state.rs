@@ -159,8 +159,11 @@ impl<D: Directory + 'static, C: Codec> MergeState<D, C> {
         })
     }
 
-    #[allow(clippy::mut_from_ref)]
-    pub fn segment_info(&self) -> &mut SegmentInfo<D, C> {
+    pub fn segment_info(&self) -> &SegmentInfo<D, C> {
+        unsafe { &*self.segment_info }
+    }
+
+    pub fn segment_info_mut(&mut self) -> &mut SegmentInfo<D, C> {
         unsafe { &mut *self.segment_info }
     }
 

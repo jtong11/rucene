@@ -384,21 +384,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn variant_bool_test() {
+    fn test_variant_bool_test() {
         let b = VariantValue::Bool(true);
         let expr = format!("{}", b);
         assert_eq!(expr, "true");
     }
 
     #[test]
-    fn variant_char_test() {
+    fn test_variant_char_test() {
         let c = VariantValue::Char('Z');
         let expr = format!("{}", c);
         assert_eq!(expr, "Z");
     }
 
     #[test]
-    fn variant_short_test() {
+    fn test_variant_short_test() {
         let s = VariantValue::Short(30);
         let expr = format!("{}", s);
         assert_eq!(expr, "30s");
@@ -412,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn variant_long_test() {
+    fn test_variant_long_test() {
         let ival = VariantValue::Long(28_754_383);
         let expr = format!("{}", ival);
         assert_eq!(expr, "28754383");
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::approx_constant)]
-    fn variant_float_test() {
+    fn test_variant_float_test() {
         let fval = VariantValue::Float(3.141_593);
         let expr = format!("{}f", fval);
         assert_eq!(expr, "3.142f");
@@ -448,21 +448,21 @@ mod tests {
 
     #[test]
     #[allow(clippy::approx_constant)]
-    fn variant_double_test() {
+    fn test_variant_double_test() {
         let dval = VariantValue::Double(3.141_592_653_5);
         let expr = format!("{}", dval);
         assert_eq!(expr, "3.141593");
     }
 
     #[test]
-    fn variant_string_test() {
+    fn test_variant_string_test() {
         let strval = VariantValue::VString(String::from("hello world"));
         let expr = format!("{}", strval);
         assert_eq!(expr, "hello world");
     }
 
     #[test]
-    fn variant_binary_test() {
+    fn test_variant_binary_test() {
         let bval = VariantValue::Binary(vec![65u8, 66u8, 67u8]);
         let expr = format!("{}", bval);
         assert_eq!(expr, "Binary(unprintable)");

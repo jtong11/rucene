@@ -1,16 +1,3 @@
-// Copyright 2019 Zhizhesihai (Beijing) Technology Limited.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 use std::any::Any;
 use std::fmt;
 
@@ -63,16 +50,16 @@ impl fmt::Display for ExistsQuery {
 
 struct ExistsWeight {
     field: String,
-    weight: f32,
-    norm: f32,
+    weight: f64,
+    norm: f64,
 }
 
 impl ExistsWeight {
     pub fn new(field: String) -> ExistsWeight {
         ExistsWeight {
             field,
-            weight: 0f32,
-            norm: 0f32,
+            weight: 0f64,
+            norm: 0f64,
         }
     }
 }
@@ -104,12 +91,12 @@ impl<C: Codec> Weight<C> for ExistsWeight {
         EXISTS_QUERY
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.norm = norm;
         self.weight = norm * boost;
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.weight * self.weight
     }
 
@@ -139,5 +126,99 @@ impl fmt::Display for ExistsWeight {
             "ExistsWeight(field={}, weight={}, norm={})",
             &self.field, self.weight, self.norm
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::doc::{Fieldable, SortedNumericDocValuesField};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use core::util::double2sortable_long;
+    use std::sync::Arc;
+
+    #[test]
+    fn test_exists_query() {
+        // create index directory
+        let dir_name = "/tmp/exists_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 1.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "age",
+                double2sortable_long(v),
+            )));
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 1.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "age",
+                double2sortable_long(v),
+            )));
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 1.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                double2sortable_long(v),
+            )));
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let exists_query = ExistsQuery::build("age".into());
+            println!("exists_query = {}", exists_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&exists_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let exists_weight = exists_query.create_weight(&index_searcher, true).unwrap();
+            println!("exists_weight = {}", exists_weight);
+            for reader in reader.leaves() {
+                let explanation = exists_weight.explain(&reader, 0).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = exists_weight.query_type();
+            assert_eq!(query_type, "exists");
+            let needs_scores = exists_weight.needs_scores();
+            assert_eq!(needs_scores, false);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

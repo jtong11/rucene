@@ -27,19 +27,19 @@ use core::search::query::{BooleanQuery, BoostQuery, PhraseQuery, Query, TermQuer
 /// NOTE: currently this builder only support some of the syntax than elastic search do.
 pub struct QueryStringQueryBuilder {
     query_string: String,
-    fields: Vec<(String, f32)>,
+    fields: Vec<(String, f64)>,
     #[allow(dead_code)]
     min_should_match: i32,
     #[allow(dead_code)]
-    boost: f32,
+    boost: f64,
 }
 
 impl QueryStringQueryBuilder {
     pub fn new(
         query_string: String,
-        fields: Vec<(String, f32)>,
+        fields: Vec<(String, f64)>,
         min_should_match: i32,
-        boost: f32,
+        boost: f64,
     ) -> QueryStringQueryBuilder {
         QueryStringQueryBuilder {
             query_string,
@@ -176,7 +176,7 @@ impl QueryStringQueryBuilder {
         Ok(Some(query))
     }
 
-    fn term_query<C: Codec>(&self, term: String, field: String, boost: f32) -> Box<dyn Query<C>> {
+    fn term_query<C: Codec>(&self, term: String, field: String, boost: f64) -> Box<dyn Query<C>> {
         Box::new(TermQuery::new(Term::new(field, term.into()), boost, None))
     }
 
@@ -199,10 +199,10 @@ impl QueryStringQueryBuilder {
         let (term, boost) = if let Some(i) = query.find('^') {
             let (t, b) = query.split_at(i as usize);
             let boost_str: String = b.chars().skip(1).collect();
-            let boost = boost_str.parse::<f32>()?;
+            let boost = boost_str.parse::<f64>()?;
             (t.to_string(), boost)
         } else {
-            (query, 1f32)
+            (query, 1f64)
         };
         let term = if term.starts_with('"') {
             term.chars().skip(1).take(term.len() - 2).collect()

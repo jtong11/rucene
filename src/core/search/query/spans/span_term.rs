@@ -63,7 +63,7 @@ impl<C: Codec> Query<C> for SpanTermQuery {
     fn extract_terms(&self) -> Vec<TermQuery> {
         vec![TermQuery::new(
             self.term.clone(),
-            1.0f32,
+            1.0f64,
             Clone::clone(&self.ctx),
         )]
     }
@@ -116,11 +116,11 @@ pub struct TermSpans<T: PostingIterator> {
     freq: i32,
     count: i32,
     position: i32,
-    positions_cost: f32,
+    positions_cost: f64,
 }
 
 impl<T: PostingIterator> TermSpans<T> {
-    pub fn new(postings: T, term: Term, positions_cost: f32) -> Self {
+    pub fn new(postings: T, term: Term, positions_cost: f64) -> Self {
         TermSpans {
             postings,
             term,
@@ -132,14 +132,13 @@ impl<T: PostingIterator> TermSpans<T> {
         }
     }
 
-    fn set_doc(&mut self) -> Result<()> {
+    fn set_doc(&mut self) {
         if self.doc != NO_MORE_DOCS {
-            self.freq = self.postings.freq()?;
+            self.freq = self.postings.freq();
             assert!(self.freq >= 1);
             self.count = 0;
         }
         self.position = -1;
-        Ok(())
     }
 }
 
@@ -148,17 +147,17 @@ impl<T: PostingIterator> DocIterator for TermSpans<T> {
         self.doc
     }
 
-    fn next(&mut self) -> Result<i32> {
-        self.doc = self.postings.next()?;
-        self.set_doc()?;
-        Ok(self.doc)
+    fn next(&mut self) -> i32 {
+        self.doc = self.postings.next();
+        self.set_doc();
+        self.doc
     }
 
-    fn advance(&mut self, target: DocId) -> Result<i32> {
+    fn advance(&mut self, target: DocId) -> DocId {
         assert!(target > self.doc);
-        self.doc = self.postings.advance(target)?;
-        self.set_doc()?;
-        Ok(self.doc)
+        self.doc = self.postings.advance(target);
+        self.set_doc();
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -167,18 +166,18 @@ impl<T: PostingIterator> DocIterator for TermSpans<T> {
 }
 
 impl<T: PostingIterator> Spans for TermSpans<T> {
-    fn next_start_position(&mut self) -> Result<i32> {
+    fn next_start_position(&mut self) -> i32 {
         if self.count == self.freq {
             assert_ne!(self.position, NO_MORE_POSITIONS);
             self.position = NO_MORE_POSITIONS;
-            return Ok(self.position);
+            return self.position;
         }
         let prev_position = self.position;
-        self.position = self.postings.next_position()?;
+        self.position = self.postings.next_position();
         debug_assert!(self.position >= prev_position);
         debug_assert_ne!(self.position, NO_MORE_POSITIONS); // int end_position not possible
         self.count += 1;
-        Ok(self.position)
+        self.position
     }
 
     fn start_position(&self) -> i32 {
@@ -203,14 +202,14 @@ impl<T: PostingIterator> Spans for TermSpans<T> {
         collector.collect_leaf(&self.postings, self.position, &self.term)
     }
 
-    fn positions_cost(&self) -> f32 {
+    fn positions_cost(&self) -> f64 {
         self.positions_cost
     }
 }
 
 /// A guess of the relative cost of dealing with the term positions
 /// when using a SpanNearQuery instead of a PhraseQuery.
-const PHRASE_TO_SPAN_TERM_POSITIONS_COST: f32 = 4.0;
+const PHRASE_TO_SPAN_TERM_POSITIONS_COST: f64 = 4.0;
 const TERM_POSNS_SEEK_OPS_PER_DOC: i32 = 128;
 const TERM_OPS_PER_POS: i32 = 7;
 
@@ -234,7 +233,7 @@ impl<C: Codec> SpanTermWeight<C> {
         })
     }
 
-    fn term_positions_cost(terms_iter: &mut impl TermIterator) -> Result<f32> {
+    fn term_positions_cost(terms_iter: &mut impl TermIterator) -> Result<f64> {
         let doc_freq = terms_iter.doc_freq()?;
         assert!(doc_freq > 0);
         let total_term_freq = terms_iter.total_term_freq()?; // -1 when not available
@@ -243,8 +242,8 @@ impl<C: Codec> SpanTermWeight<C> {
         } else {
             total_term_freq as f64 / f64::from(doc_freq)
         };
-        Ok(TERM_POSNS_SEEK_OPS_PER_DOC as f32
-            + exp_occurrences_in_match_doc as f32 * TERM_OPS_PER_POS as f32)
+        Ok(TERM_POSNS_SEEK_OPS_PER_DOC as f64
+            + exp_occurrences_in_match_doc as f64 * TERM_OPS_PER_POS as f64)
     }
 }
 
@@ -276,7 +275,9 @@ impl<C: Codec> SpanWeight<C> for SpanTermWeight<C> {
                 )));
             }
             let mut terms_iter = terms.iterator()?;
-            terms_iter.seek_exact(&self.term.bytes)?;
+            if !terms_iter.seek_exact(&self.term.bytes)? {
+                return Ok(None);
+            }
             let postings = terms_iter.postings_with_flags(required_postings.required_postings())?;
             let positions_cost =
                 Self::term_positions_cost(&mut terms_iter)? + PHRASE_TO_SPAN_TERM_POSITIONS_COST;
@@ -303,11 +304,11 @@ impl<C: Codec> Weight<C> for SpanTermWeight<C> {
         SPAN_TERM_QUERY
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.do_normalize(norm, boost)
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.do_value_for_normalization()
     }
 
@@ -328,5 +329,137 @@ impl<C: Codec> fmt::Display for SpanTermWeight<C> {
             self.term.field,
             self.term.text().unwrap()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions, Term};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_span_term_query() {
+        // create index directory
+        let dir_name = "/tmp/span_term_query";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick red fox jumps over the sleepy cat";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let span_term_query =
+                SpanTermQuery::new(Term::new("title".into(), "red".as_bytes().to_vec()), None);
+            println!("span_term_query = {}", span_term_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher
+                .search(&span_term_query, &mut collector)
+                .unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+            // let span_term_weight = span_term_query.create_weight(index_searcher, true);
+            let reader = writer.get_reader(true, false).unwrap();
+            let span_term_weight =
+                SpanTermWeight::new(&span_term_query, &index_searcher, None, true).unwrap();
+            for reader in reader.leaves() {
+                let explanation = span_term_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            // let term_query = Query::<dyn Codec>::extract_terms(&span_term_query);
+            //
+            // assert_eq!((&term_query[0]).term, span_term_query.term);
+            let query_type = span_term_weight.query_type();
+            assert_eq!(query_type, "span_term");
+            let needs_scores = span_term_weight.needs_scores();
+            assert_eq!(needs_scores, true);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

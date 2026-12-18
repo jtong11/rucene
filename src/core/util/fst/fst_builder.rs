@@ -512,8 +512,11 @@ impl<F: OutputFactory> NodeHash<F> {
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn fst(&self) -> &mut FST<F> {
+    fn fst(&self) -> &FST<F> {
+        unsafe { &*self.fst }
+    }
+
+    fn fst_mut(&mut self) -> &mut FST<F> {
         unsafe { &mut (*self.fst) }
     }
 
@@ -636,7 +639,7 @@ impl<F: OutputFactory> NodeHash<F> {
             if v == 0 {
                 unsafe {
                     // freeze & add
-                    let node = self.fst().add_node(builder, node_index)?;
+                    let node = self.fst_mut().add_node(builder, node_index)?;
                     let compiled_hash = self.node_hash_compiled(node, &mut *reader)?;
                     assert_eq!(compiled_hash, h);
                     self.count += 1;

@@ -35,7 +35,6 @@ use core::util::{ByteBlockAllocator, ByteBlockPool, ByteSliceReader};
 
 use error::{ErrorKind, Result};
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -194,7 +193,7 @@ fn apply_deletes<D: Directory, DW: Directory, C: Codec>(
                     let del_doc_limit = state.seg_updates().deleted_terms[delete_term];
                     debug_assert!(del_doc_limit < NO_MORE_DOCS);
                     loop {
-                        let doc = postings_iter.next()?;
+                        let doc = postings_iter.next();
                         if doc < del_doc_limit {
                             let size = state.segment_info.max_doc as usize;
                             if state.live_docs.is_empty() {
@@ -262,7 +261,7 @@ where
         let mut all_fields = Vec::with_capacity(field_to_flush.len());
         for (_, f) in field_to_flush {
             unsafe {
-                if !f.base().bytes_hash.get_ref().is_empty() {
+                if !(&*f.base().bytes_hash.as_ptr()).is_empty() {
                     // TODO: Hack logic, it's because it's hard to gain param `field_to_flush` as
                     // `HashMap<&str, &mut FreqProxTermsWriterPerField>`
                     // this should be fixed later
@@ -416,19 +415,19 @@ where
     }
 
     fn size(&self) -> Result<i64> {
-        bail!(ErrorKind::UnsupportedOperation(Cow::Borrowed("")))
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 
     fn sum_total_term_freq(&self) -> Result<i64> {
-        bail!(ErrorKind::UnsupportedOperation(Cow::Borrowed("")))
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 
     fn sum_doc_freq(&self) -> Result<i64> {
-        bail!(ErrorKind::UnsupportedOperation(Cow::Borrowed("")))
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 
     fn doc_count(&self) -> Result<i32> {
-        bail!(ErrorKind::UnsupportedOperation(Cow::Borrowed("")))
+        bail!(ErrorKind::UnsupportedOperation("".to_string()))
     }
 
     fn has_freqs(&self) -> Result<bool> {
@@ -472,7 +471,7 @@ where
     fn new(terms_writer: &FreqProxTermsWriterPerField<D, C, MS, MP>) -> Self {
         FreqProxTermsIterator {
             terms_writer,
-            num_terms: unsafe { terms_writer.base.bytes_hash.get_ref().len() },
+            num_terms: unsafe { (&*terms_writer.base.bytes_hash.as_ptr()).len() },
             ord: -1,
             scratch: BytesRef::default(),
         }
@@ -487,7 +486,7 @@ where
     }
 
     fn set_bytes(&mut self, term_id: usize) {
-        let idx = unsafe { self.terms().base.bytes_hash.get_ref().ids[term_id] as usize };
+        let idx = unsafe { (&*self.terms().base.bytes_hash.as_ptr()).ids[term_id] as usize };
         let text_start = self.terms().base.postings_array.base.text_starts[idx];
         self.scratch = self
             .terms()
@@ -588,8 +587,9 @@ where
 
             let mut pos_iter = FreqProxPostingsIterator::new(self.terms());
             unsafe {
-                pos_iter
-                    .reset(self.terms().base.bytes_hash.get_ref().ids[self.ord as usize] as usize);
+                pos_iter.reset(
+                    (&*self.terms().base.bytes_hash.as_ptr()).ids[self.ord as usize] as usize,
+                );
             }
             Ok(FreqProxPostingIterEnum::Postings(pos_iter))
         } else {
@@ -603,8 +603,9 @@ where
 
             let mut pos_iter = FreqProxDocsIterator::new(self.terms());
             unsafe {
-                pos_iter
-                    .reset(self.terms().base.bytes_hash.get_ref().ids[self.ord as usize] as usize);
+                pos_iter.reset(
+                    (&*self.terms().base.bytes_hash.as_ptr()).ids[self.ord as usize] as usize,
+                );
             }
             Ok(FreqProxPostingIterEnum::Docs(pos_iter))
         }
@@ -696,30 +697,31 @@ where
     MS: MergeScheduler,
     MP: MergePolicy,
 {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         // Don't lie here ... don't want codecs writings lots
         // of wasted 1s into the index:
         if !self.read_term_freq {
-            bail!(ErrorKind::IllegalState("freq was not indexed".into()))
+            // bail!(ErrorKind::IllegalState("freq was not indexed".into()))
+            0
         } else {
-            Ok(self.freq as i32)
+            self.freq as i32
         }
     }
 
-    fn next_position(&mut self) -> Result<i32> {
-        Ok(-1)
+    fn next_position(&mut self) -> i32 {
+        -1
     }
 
-    fn start_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn start_offset(&self) -> i32 {
+        -1
     }
 
-    fn end_offset(&self) -> Result<i32> {
-        Ok(-1)
+    fn end_offset(&self) -> i32 {
+        -1
     }
 
-    fn payload(&self) -> Result<Payload> {
-        Ok(Vec::with_capacity(0))
+    fn payload(&self) -> Payload {
+        Payload::new()
     }
 }
 
@@ -734,13 +736,13 @@ where
         self.doc_id
     }
 
-    fn next(&mut self) -> Result<i32> {
+    fn next(&mut self) -> i32 {
         if self.doc_id == -1 {
             self.doc_id = 0;
         }
         if self.reader.eof() {
             if self.ended {
-                return Ok(NO_MORE_DOCS);
+                return NO_MORE_DOCS;
             } else {
                 self.ended = true;
                 self.doc_id = self.terms().base.postings_array.last_doc_ids[self.term_id];
@@ -749,7 +751,7 @@ where
                 }
             }
         } else {
-            let code = self.reader.read_vint()?;
+            let code = self.reader.read_vint().unwrap();
             if !self.read_term_freq {
                 self.doc_id += code;
             } else {
@@ -757,7 +759,7 @@ where
                 self.freq = if code & 1 != 0 {
                     1
                 } else {
-                    self.reader.read_vint()? as u32
+                    self.reader.read_vint().unwrap() as u32
                 };
             }
             debug_assert_ne!(
@@ -765,10 +767,10 @@ where
                 self.terms().base.postings_array.last_doc_ids[self.term_id]
             );
         }
-        Ok(self.doc_id)
+        self.doc_id
     }
 
-    fn advance(&mut self, _target: i32) -> Result<i32> {
+    fn advance(&mut self, _target: i32) -> i32 {
         unreachable!()
     }
 
@@ -885,49 +887,51 @@ where
     MS: MergeScheduler,
     MP: MergePolicy,
 {
-    fn freq(&self) -> Result<i32> {
-        Ok(self.freq as i32)
+    fn freq(&self) -> i32 {
+        self.freq as i32
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         debug_assert!(self.pos_left > 0);
         self.pos_left -= 1;
-        let code = self.pos_reader.read_vint()?;
+        let code = self.pos_reader.read_vint().unwrap();
         self.pos += code >> 1;
         if code & 1 != 0 {
             self.has_payload = true;
             // has a payload
-            let payload_len = self.pos_reader.read_vint()? as usize;
+            let payload_len = self.pos_reader.read_vint().unwrap() as usize;
             self.payload.resize(payload_len, 0u8);
-            self.pos_reader.read_exact(&mut self.payload)?;
+            self.pos_reader.read_exact(&mut self.payload).unwrap();
         } else {
             self.has_payload = false;
         }
 
         if self.read_offsets {
-            self.start_offset += self.pos_reader.read_vint()?;
-            self.end_offset = self.start_offset + self.pos_reader.read_vint()?;
+            self.start_offset += self.pos_reader.read_vint().unwrap();
+            self.end_offset = self.start_offset + self.pos_reader.read_vint().unwrap();
         }
-        Ok(self.pos)
+        self.pos
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         if !self.read_offsets {
-            bail!(ErrorKind::IllegalState("offsets were not indexed".into()));
+            // bail!(ErrorKind::IllegalState("offsets were not indexed".into()));
+            return -1;
         }
-        Ok(self.start_offset)
+        self.start_offset
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn end_offset(&self) -> i32 {
         if !self.read_offsets {
-            bail!(ErrorKind::IllegalState("offsets were not indexed".into()));
+            // bail!(ErrorKind::IllegalState("offsets were not indexed".into()));
+            return -1;
         }
-        Ok(self.end_offset)
+        self.end_offset
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         // if self.has_payload is false, just return empty Vec<u8>
-        Ok(self.payload.clone())
+        self.payload.clone()
     }
 }
 
@@ -942,30 +946,30 @@ where
         self.doc_id
     }
 
-    fn next(&mut self) -> Result<i32> {
+    fn next(&mut self) -> i32 {
         if self.doc_id == -1 {
             self.doc_id = 0;
         }
 
         while self.pos_left != 0 {
-            self.next_position()?;
+            self.next_position();
         }
 
         if self.reader.eof() {
             if self.ended {
-                return Ok(NO_MORE_DOCS);
+                return NO_MORE_DOCS;
             } else {
                 self.ended = true;
                 self.doc_id = self.terms().base.postings_array.last_doc_ids[self.term_id];
                 self.freq = self.terms().base.postings_array.term_freqs[self.term_id];
             }
         } else {
-            let code = self.reader.read_vint()?;
+            let code = self.reader.read_vint().unwrap();
             self.doc_id += code >> 1;
             self.freq = if code & 1 != 0 {
                 1
             } else {
-                self.reader.read_vint()? as u32
+                self.reader.read_vint().unwrap() as u32
             };
             debug_assert_ne!(
                 self.doc_id,
@@ -977,10 +981,10 @@ where
         self.pos = 0;
         self.start_offset = 0;
 
-        Ok(self.doc_id)
+        self.doc_id
     }
 
-    fn advance(&mut self, _target: i32) -> Result<i32> {
+    fn advance(&mut self, _target: i32) -> i32 {
         unreachable!()
     }
 
@@ -1006,35 +1010,35 @@ where
     MS: MergeScheduler,
     MP: MergePolicy,
 {
-    fn freq(&self) -> Result<i32> {
+    fn freq(&self) -> i32 {
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.freq(),
             FreqProxPostingIterEnum::Docs(i) => i.freq(),
         }
     }
 
-    fn next_position(&mut self) -> Result<i32> {
+    fn next_position(&mut self) -> i32 {
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.next_position(),
             FreqProxPostingIterEnum::Docs(i) => i.next_position(),
         }
     }
 
-    fn start_offset(&self) -> Result<i32> {
+    fn start_offset(&self) -> i32 {
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.start_offset(),
             FreqProxPostingIterEnum::Docs(i) => i.start_offset(),
         }
     }
 
-    fn end_offset(&self) -> Result<i32> {
+    fn end_offset(&self) -> i32 {
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.end_offset(),
             FreqProxPostingIterEnum::Docs(i) => i.end_offset(),
         }
     }
 
-    fn payload(&self) -> Result<Payload> {
+    fn payload(&self) -> Payload {
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.payload(),
             FreqProxPostingIterEnum::Docs(i) => i.payload(),
@@ -1056,21 +1060,21 @@ where
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.next(),
             FreqProxPostingIterEnum::Docs(i) => i.next(),
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: i32) -> DocId {
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.advance(target),
             FreqProxPostingIterEnum::Docs(i) => i.advance(target),
         }
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: i32) -> DocId {
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.slow_advance(target),
             FreqProxPostingIterEnum::Docs(i) => i.slow_advance(target),
@@ -1081,34 +1085,6 @@ where
         match self {
             FreqProxPostingIterEnum::Postings(i) => i.cost(),
             FreqProxPostingIterEnum::Docs(i) => i.cost(),
-        }
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        match self {
-            FreqProxPostingIterEnum::Postings(i) => i.matches(),
-            FreqProxPostingIterEnum::Docs(i) => i.matches(),
-        }
-    }
-
-    fn match_cost(&self) -> f32 {
-        match self {
-            FreqProxPostingIterEnum::Postings(i) => i.match_cost(),
-            FreqProxPostingIterEnum::Docs(i) => i.match_cost(),
-        }
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        match self {
-            FreqProxPostingIterEnum::Postings(i) => i.approximate_next(),
-            FreqProxPostingIterEnum::Docs(i) => i.approximate_next(),
-        }
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        match self {
-            FreqProxPostingIterEnum::Postings(i) => i.approximate_advance(target),
-            FreqProxPostingIterEnum::Docs(i) => i.approximate_advance(target),
         }
     }
 }

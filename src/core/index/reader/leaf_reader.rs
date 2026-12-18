@@ -31,7 +31,7 @@ use core::doc::Term;
 use core::index::reader::IndexReader;
 use core::search::sort_field::Sort;
 use core::util::external::Deferred;
-use core::util::{BitsMut, BitsRef, DocId};
+use core::util::{BitsMut, BitsRef, DocId, FixedBitSet};
 
 use error::Result;
 
@@ -123,6 +123,10 @@ pub trait LeafReader {
 
     fn live_docs(&self) -> BitsRef;
 
+    fn live_docs_fixed(&self) -> Option<Arc<FixedBitSet>> {
+        unimplemented!()
+    }
+
     fn field_info(&self, field: &str) -> Option<&FieldInfo>;
 
     fn field_infos(&self) -> &FieldInfos;
@@ -145,6 +149,10 @@ pub trait LeafReader {
     fn get_sorted_set_doc_values(&self, field: &str) -> Result<Box<dyn SortedSetDocValues>>;
 
     fn norm_values(&self, field: &str) -> Result<Option<Box<dyn NumericDocValues>>>;
+
+    fn norm_cache(&self, _field: &str) -> Option<Arc<Vec<u8>>> {
+        None
+    }
 
     fn get_docs_with_field(&self, field: &str) -> Result<Box<dyn BitsMut>>;
 

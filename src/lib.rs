@@ -19,16 +19,15 @@
 #![feature(drain_filter)]
 #![feature(hashmap_internals)]
 #![feature(integer_atomics)]
-#![feature(vec_remove_item)]
 #![feature(specialization)]
+#![allow(incomplete_features)]
 #![allow(clippy::cast_lossless)]
 #![feature(fn_traits)]
-#![feature(maybe_uninit_ref)]
-#![feature(maybe_uninit_extra)]
-#![feature(in_band_lifetimes)]
 #![feature(vec_into_raw_parts)]
 #![feature(core_intrinsics)]
 #![feature(stmt_expr_attributes)]
+#![feature(vec_spare_capacity)]
+#![feature(test)]
 
 #[macro_use]
 extern crate error_chain;
@@ -58,6 +57,7 @@ extern crate thread_local;
 extern crate unicode_reader;
 #[macro_use]
 extern crate crunchy;
+extern crate test;
 
 pub mod core;
 pub mod error;

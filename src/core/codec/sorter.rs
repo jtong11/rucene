@@ -29,7 +29,7 @@ use error::Result;
 
 use core::store::directory::Directory;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::binary_heap::BinaryHeap;
 
 /// Sorts documents of a given index by returning a permutation
 /// on the document IDs.
@@ -452,8 +452,7 @@ impl LeafAndDocId {
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    fn comparators(&self) -> &mut [CrossReaderComparatorEnum] {
+    fn comparators_mut(&self) -> &mut [CrossReaderComparatorEnum] {
         unsafe { &mut *self.comparators }
     }
 }
@@ -469,7 +468,7 @@ impl PartialEq for LeafAndDocId {
 impl Ord for LeafAndDocId {
     // reverse ord for BinaryHeap
     fn cmp(&self, other: &Self) -> Ordering {
-        for comparator in self.comparators() {
+        for comparator in self.comparators_mut() {
             let cmp = comparator
                 .compare(
                     other.reader_index,

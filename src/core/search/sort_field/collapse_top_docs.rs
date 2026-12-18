@@ -15,21 +15,20 @@ use core::search::sort_field::SortField;
 use core::util::DocId;
 use core::util::VariantValue;
 use std::cmp::{Ord, Ordering};
-use std::f32;
 
 /// Holds one hit in `TopDocs`
 #[derive(Clone, Debug)]
 pub struct ScoreDoc {
     pub doc: DocId,
-    pub score: f32,
+    pub score: f64,
 }
 
 impl ScoreDoc {
-    pub fn new(doc: DocId, score: f32) -> ScoreDoc {
+    pub fn new(doc: DocId, score: f64) -> ScoreDoc {
         ScoreDoc { doc, score }
     }
 
-    pub fn reset(&mut self, doc: DocId, score: f32) {
+    pub fn reset(&mut self, doc: DocId, score: f64) {
         self.doc = doc;
         self.score = score;
     }
@@ -53,9 +52,19 @@ impl Ord for ScoreDoc {
 
 impl PartialOrd for ScoreDoc {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        self.score
+        if let Some(ord) = self
+            .score
             .partial_cmp(&other.score)
             .map(|ord| ord.reverse())
+        {
+            if ord != Ordering::Equal {
+                Some(ord)
+            } else {
+                self.doc.partial_cmp(&other.doc)
+            }
+        } else {
+            None
+        }
     }
 }
 
@@ -84,7 +93,7 @@ impl Eq for ScoreDoc {}
 #[derive(Debug, Clone)]
 pub struct FieldDoc {
     pub doc: DocId,
-    pub score: f32,
+    pub score: f64,
     pub shard_index: usize,
     /// Expert: The values which are used to sort the referenced document.
     /// The order of these will match the original sort criteria given by a
@@ -97,7 +106,7 @@ pub struct FieldDoc {
 }
 
 impl FieldDoc {
-    pub fn new(doc: DocId, score: f32, fields: Vec<VariantValue>) -> FieldDoc {
+    pub fn new(doc: DocId, score: f64, fields: Vec<VariantValue>) -> FieldDoc {
         FieldDoc {
             doc,
             score,
@@ -137,14 +146,14 @@ pub enum ScoreDocHit {
 }
 
 impl ScoreDocHit {
-    pub fn score(&self) -> f32 {
+    pub fn score(&self) -> f64 {
         match *self {
             ScoreDocHit::Score(ref s) => s.score,
             ScoreDocHit::Field(ref f) => f.score,
         }
     }
 
-    pub fn set_score(&mut self, score: f32) {
+    pub fn set_score(&mut self, score: f64) {
         match *self {
             ScoreDocHit::Score(ref mut s) => s.score = score,
             ScoreDocHit::Field(ref mut f) => f.score = score,
@@ -211,7 +220,8 @@ pub struct TopScoreDocs {
     pub score_docs: Vec<ScoreDocHit>,
 
     /// Stores the maximum score value encountered, needed for normalizing.
-    max_score: f32,
+    #[allow(dead_code)]
+    max_score: f64,
 }
 
 impl TopScoreDocs {
@@ -219,7 +229,7 @@ impl TopScoreDocs {
         TopScoreDocs {
             total_hits,
             score_docs,
-            max_score: f32::NAN,
+            max_score: f64::NAN,
         }
     }
 
@@ -232,10 +242,11 @@ impl TopScoreDocs {
 pub struct TopFieldDocs {
     pub total_hits: usize,
     pub score_docs: Vec<ScoreDocHit>,
-    pub max_score: f32,
+    pub max_score: f64,
     pub fields: Vec<SortField>,
 }
 
+#[derive(Clone)]
 pub struct CollapseTopFieldDocs {
     /// The total number of hits for the query.
     pub total_hits: usize,
@@ -247,7 +258,7 @@ pub struct CollapseTopFieldDocs {
     pub score_docs: Vec<ScoreDocHit>,
 
     /// Stores the maximum score value encountered, needed for normalizing.
-    max_score: f32,
+    max_score: f64,
 
     /// The fields which were used to sort results by.
     pub fields: Vec<SortField>,
@@ -267,7 +278,7 @@ impl CollapseTopFieldDocs {
         score_docs: Vec<ScoreDocHit>,
         sort_fields: Vec<SortField>,
         collapse_values: Vec<VariantValue>,
-        max_score: f32,
+        max_score: f64,
     ) -> CollapseTopFieldDocs {
         CollapseTopFieldDocs {
             total_hits,
@@ -280,11 +291,12 @@ impl CollapseTopFieldDocs {
         }
     }
 
-    pub fn max_score(&self) -> f32 {
+    pub fn max_score(&self) -> f64 {
         self.max_score
     }
 }
 
+#[derive(Clone)]
 pub enum TopDocs {
     Score(TopScoreDocs),
     Field(TopFieldDocs),

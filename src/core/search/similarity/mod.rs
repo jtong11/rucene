@@ -95,7 +95,7 @@ pub trait Similarity<C: Codec>: Display {
         collection_stats: &CollectionStatistics,
         term_stats: &[TermStatistics],
         context: Option<&KeyedContext>,
-        boost: f32,
+        boost: f64,
     ) -> Box<dyn SimWeight<C>>;
 
     /// Computes the normalization value for a query given the sum of the
@@ -110,8 +110,8 @@ pub trait Similarity<C: Codec>: Display {
     ///
     /// @param valueForNormalization the sum of the term normalization values
     /// @return a normalization factor for query weights
-    fn query_norm(&self, _value_for_normalization: f32, _context: Option<&KeyedContext>) -> f32 {
-        1.0f32
+    fn query_norm(&self, _value_for_normalization: f64, _context: Option<&KeyedContext>) -> f64 {
+        1.0f64
     }
 }
 
@@ -135,10 +135,10 @@ pub trait SimScorer: Send {
     /// @param doc document id within the inverted index segment
     /// @param freq sloppy term frequency
     /// @return document's score
-    fn score(&mut self, doc: DocId, freq: f32) -> Result<f32>;
+    fn score(&mut self, doc: DocId, freq: f64) -> f64;
 
     /// Computes the amount of a sloppy phrase match, based on an edit distance.
-    fn compute_slop_factor(&self, distance: i32) -> f32;
+    fn compute_slop_factor(&self, distance: i32) -> f64;
 
     // Calculate a scoring factor based on the data in the payload.
     // fn compute_payload_factor(&self, doc: DocId, start: i32, end: i32, payload: &Payload);
@@ -151,9 +151,9 @@ pub trait SimWeight<C: Codec> {
     /// NOTE: a Similarity implementation might not use any query normalization at all,
     /// it's not required. However, if it wants to participate in query normalization,
     /// it can return a value here.
-    fn get_value_for_normalization(&self) -> f32;
+    fn get_value_for_normalization(&self) -> f64;
 
-    fn normalize(&mut self, query_norm: f32, boost: f32);
+    fn normalize(&mut self, query_norm: f64, boost: f64);
 
     fn sim_scorer(&self, reader: &SearchLeafReader<C>) -> Result<Box<dyn SimScorer>>;
 
@@ -166,7 +166,7 @@ pub trait SimWeight<C: Codec> {
     ) -> Result<Explanation> {
         Ok(Explanation::new(
             true,
-            self.sim_scorer(reader)?.score(doc, freq.value())?,
+            self.sim_scorer(reader)?.score(doc, freq.value()),
             format!("score(doc={},freq={}), with freq of:", doc, freq.value()),
             vec![freq],
         ))

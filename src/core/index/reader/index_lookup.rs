@@ -97,10 +97,10 @@ impl<T: PostingIterator> LeafIndexFieldTerm<T> {
                 let mut posting = terms_iterator.postings_with_flags(flags)?;
                 let mut current_doc_pos = posting.doc_id();
                 if current_doc_pos < doc_id {
-                    current_doc_pos = posting.advance(doc_id)?;
+                    current_doc_pos = posting.advance(doc_id);
                 }
                 let freq = if current_doc_pos == doc_id {
-                    posting.freq()?
+                    posting.freq()
                 } else {
                     0
                 };
@@ -144,10 +144,16 @@ impl<T: PostingIterator> LeafIndexFieldTerm<T> {
     pub fn set_document(&mut self, doc_id: i32) -> Result<()> {
         let mut current_doc_pos = self.current_doc();
         if current_doc_pos < doc_id {
-            current_doc_pos = self.postings.as_mut().unwrap().advance(doc_id)?;
+            current_doc_pos = match self.postings.as_mut() {
+                Some(postings) => postings.advance(doc_id),
+                _ => bail!(IllegalState("postings is none".into())),
+            };
         }
         if current_doc_pos == doc_id && doc_id < NO_MORE_DOCS {
-            self.freq = self.postings.as_ref().unwrap().freq()?;
+            self.freq = match self.postings.as_ref() {
+                Some(postings) => postings.freq(),
+                _ => bail!(IllegalState("postings is none".into())),
+            };
         } else {
             self.freq = 0;
         }
@@ -174,10 +180,10 @@ impl<T: PostingIterator> LeafIndexFieldTerm<T> {
     pub fn next_pos(&mut self) -> Result<TermPosition> {
         let term_pos = if let Some(ref mut postings) = self.postings {
             TermPosition {
-                position: postings.next_position()?,
-                start_offset: postings.start_offset()?,
-                end_offset: postings.end_offset()?,
-                payload: postings.payload()?,
+                position: postings.next_position(),
+                start_offset: postings.start_offset(),
+                end_offset: postings.end_offset(),
+                payload: postings.payload(),
             }
         } else {
             TermPosition {

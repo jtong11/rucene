@@ -1,16 +1,3 @@
-// Copyright 2019 Zhizhesihai (Beijing) Technology Limited.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 use core::codec::postings::BLOCK_SIZE;
 use core::search::NO_MORE_DOCS;
 use core::store::io::IndexInput;
@@ -164,6 +151,8 @@ impl SIMDBlockDecoder {
 #[cfg(test)]
 mod tests {
     use core::codec::postings::SIMDBlockDecoder;
+    use core::util::fst::{BytesStore, StoreBytesReader};
+    use std::io::Write;
 
     #[test]
     fn test_simd_advance() {
@@ -193,5 +182,55 @@ mod tests {
         assert_eq!(decoder.advance_by_binary_search(1), (128, 0));
         assert_eq!(decoder.advance_by_binary_search(129), (256, 1));
         assert_eq!(decoder.advance_by_binary_search(512), (512, 3));
+    }
+
+    #[test]
+    fn test_single_simd() {
+        let mut decoder = SIMDBlockDecoder::new();
+        decoder.set_single(5);
+        let mut v = 5;
+        for _ in 0..128 {
+            assert_eq!(decoder.next(), v);
+            v += 5;
+        }
+    }
+
+    #[test]
+    fn test_simd_advance_by_partial() {
+        let mut decoder = SIMDBlockDecoder::new();
+        let mut i = 0;
+        decoder.data.0.iter_mut().for_each(|e| {
+            i += 128;
+            *e = i;
+        });
+        assert_eq!(decoder.advance_by_partial(1).0, 128);
+        assert_eq!(decoder.advance_by_partial(129).0, 256);
+        assert_eq!(decoder.advance_by_partial(130).0, 256);
+        assert_eq!(decoder.advance_by_partial(255).0, 256);
+        assert_eq!(decoder.advance_by_partial(256).0, 256);
+        assert_eq!(decoder.advance_by_partial(257).0, 384);
+        assert_eq!(decoder.next(), 512);
+        assert_eq!(decoder.advance_by_partial(16283).0, 16384);
+    }
+
+    fn create_decoder(data: &[u8], bits_per_value: usize) -> SIMDBlockDecoder {
+        let mut bs = BytesStore::with_block_bits(8);
+        let _ = bs.write(data);
+        let mut sbr = StoreBytesReader::from_bytes_store(bs, false);
+        let mut decoder = SIMDBlockDecoder::new();
+        decoder
+            .parse_from(&mut sbr, data.len(), bits_per_value)
+            .unwrap();
+        decoder
+    }
+
+    #[test]
+    fn test_next_simd() {
+        // Test Packed block
+        let mut decoder = create_decoder(&[0x1u8, 0x2, 0x3, 0x4], 1);
+        assert_eq!(decoder.next(), 0x1i32);
+        assert_eq!(decoder.next(), 0x1i32);
+        assert_eq!(decoder.next(), 0x1i32);
+        assert_eq!(decoder.next(), 0x1i32);
     }
 }

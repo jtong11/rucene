@@ -1,16 +1,3 @@
-// Copyright 2019 Zhizhesihai (Beijing) Technology Limited.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 use core::analysis::TokenStream;
 use core::codec::field_infos::FieldInfo;
 use core::codec::segment_infos::SegmentWriteState;
@@ -34,7 +21,7 @@ use core::util::{DocId, VariantValue};
 use std::ptr;
 use std::sync::Arc;
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 
 pub struct StoredFieldsConsumerImpl<
     D: Directory + Send + Sync + 'static,
@@ -96,18 +83,41 @@ where
             if self.last_doc >= doc_id {
                 break;
             }
-            self.writer.as_mut().unwrap().start_document()?;
-            self.writer.as_mut().unwrap().finish_document()?;
+
+            if let Some(writer) = self.writer.as_mut() {
+                writer.start_document()?;
+            } else {
+                bail!(IllegalState("writer is none!".into()));
+            }
+
+            if let Some(writer) = self.writer.as_mut() {
+                writer.finish_document()?;
+            } else {
+                bail!(IllegalState("writer is none!".into()));
+            }
         }
-        self.writer.as_mut().unwrap().start_document()
+
+        if let Some(writer) = self.writer.as_mut() {
+            writer.start_document()
+        } else {
+            bail!(IllegalState("writer is none!".into()))
+        }
     }
 
     pub fn write_field(&mut self, field_info: &FieldInfo, field: &impl Fieldable) -> Result<()> {
-        self.writer.as_mut().unwrap().write_field(field_info, field)
+        if let Some(writer) = self.writer.as_mut() {
+            writer.write_field(field_info, field)
+        } else {
+            bail!(IllegalState("writer is none!".into()))
+        }
     }
 
     pub fn finish_document(&mut self) -> Result<()> {
-        self.writer.as_mut().unwrap().finish_document()
+        if let Some(writer) = self.writer.as_mut() {
+            writer.finish_document()
+        } else {
+            bail!(IllegalState("writer is none!".into()))
+        }
     }
 
     pub fn finish(&mut self, max_doc: i32) -> Result<()> {
@@ -124,10 +134,14 @@ where
         flush_state: &SegmentWriteState<D, DW1, C>,
         _sort_map: Option<&impl SorterDocMap>,
     ) -> Result<()> {
-        let res = self.writer.as_mut().unwrap().finish(
-            &flush_state.field_infos,
-            flush_state.segment_info.max_doc as usize,
-        );
+        let res = match self.writer.as_mut() {
+            Some(writer) => writer.finish(
+                &flush_state.field_infos,
+                flush_state.segment_info.max_doc as usize,
+            ),
+            _ => bail!(IllegalState("writer is none!".into())),
+        };
+
         self.writer = None;
         res
     }
@@ -360,7 +374,7 @@ impl Fieldable for CopyField {
         &STORE_FIELD_TYPE
     }
 
-    fn boost(&self) -> f32 {
+    fn boost(&self) -> f64 {
         1.0
     }
 

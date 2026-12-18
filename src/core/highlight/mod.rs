@@ -37,6 +37,12 @@ use std::cmp::{self, Ordering};
 use std::collections::HashMap;
 use std::f32::EPSILON;
 
+#[derive(Clone, Debug)]
+pub struct HighlightStoredField {
+    pub field: String,
+    pub value: String,
+}
+
 ///
 // Encodes original text. The Encoder works with the {@link Formatter} to generate output.
 //
@@ -717,18 +723,18 @@ impl FieldTermStack {
 
                     let mut postings =
                         terms_iter.postings_with_flags(PostingIteratorFlags::POSITIONS)?;
-                    postings.next()?;
+                    postings.next();
 
                     // For weight look here: http://lucene.apache.org/core/3_6_0/api/core/org/apache/lucene/search/DefaultSimilarity.html
                     let weight = (f64::from(max_docs) / (terms_iter.total_term_freq()? + 1) as f64
                         + 1.0)
                         .log(10.0f64) as f32;
-                    let freq = postings.freq()?;
+                    let freq = postings.freq();
 
                     for _ in 0..freq {
-                        let pos = postings.next_position()?;
+                        let pos = postings.next_position();
 
-                        if postings.start_offset()? < 0 {
+                        if postings.start_offset() < 0 {
                             // no offsets, null snippet
                             return Ok(FieldTermStack {
                                 field_name: field_name.to_string(),
@@ -738,8 +744,8 @@ impl FieldTermStack {
 
                         term_list.push(TermInfo::new(
                             term.clone(),
-                            postings.start_offset()?,
-                            postings.end_offset()?,
+                            postings.start_offset(),
+                            postings.end_offset(),
                             pos,
                             weight,
                         ));
@@ -1183,7 +1189,7 @@ pub trait FragmentsBuilder {
         &self,
         reader: &dyn IndexReader<Codec = C>,
         doc_id: DocId,
-        field_name: &str,
+        stored_field: HighlightStoredField,
         field_frag_list: &mut dyn FieldFragList,
         pre_tags: Option<&[String]>,
         post_tags: Option<&[String]>,

@@ -210,9 +210,8 @@ impl LongsPtr {
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
-    pub fn longs(&self) -> &mut Vec<i64> {
-        unsafe { &mut (*self.longs) }
+    pub fn longs(&self) -> &Vec<i64> {
+        unsafe { &*self.longs }
     }
 
     pub fn hash_code(&self) -> i32 {

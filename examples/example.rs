@@ -7,11 +7,9 @@ use rucene::core::index::writer::{IndexWriter, IndexWriterConfig};
 use rucene::core::search::collector::TopDocsCollector;
 use rucene::core::search::query::TermQuery;
 use rucene::core::search::{DefaultIndexSearcher, IndexSearcher};
-use rucene::core::store::directory::FSDirectory;
+use rucene::core::store::directory::{close_dir, open_dir};
 
-use std::fs;
 use std::io;
-use std::path::Path;
 use std::sync::Arc;
 
 use rucene::core::highlight::FastVectorHighlighter;
@@ -74,16 +72,11 @@ impl io::Read for StringReader {
 
 fn main() -> Result<()> {
     // create index directory
-    let path = "/tmp/test_rucene";
-    let dir_path = Path::new(path);
-    if dir_path.exists() {
-        fs::remove_dir_all(&dir_path)?;
-        fs::create_dir(&dir_path)?;
-    }
+    let dir_name = "/tmp/example";
+    let directory = Arc::new(open_dir(dir_name)?);
 
     // create index writer
     let config = Arc::new(IndexWriterConfig::default());
-    let directory = Arc::new(FSDirectory::with_path(&dir_path)?);
     let writer = IndexWriter::new(directory, config)?;
 
     let mut doc: Vec<Box<dyn Fieldable>> = vec![];
@@ -105,7 +98,7 @@ fn main() -> Result<()> {
 
     // new index search
     let reader = writer.get_reader(true, false)?;
-    let index_searcher = DefaultIndexSearcher::new(Arc::new(reader), None);
+    let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
 
     // search
     let query: TermQuery = TermQuery::new(
@@ -116,8 +109,8 @@ fn main() -> Result<()> {
     let mut collector = TopDocsCollector::new(10);
     index_searcher.search(&query, &mut collector)?;
 
-    let mut hightlighter = FastVectorHighlighter::default();
-    let mut field_query = FieldQuery::new(&query, Some(index_searcher.reader()), false, true)?;
+    let mut _hightlighter = FastVectorHighlighter::default();
+    let mut _field_query = FieldQuery::new(&query, Some(index_searcher.reader()), false, true)?;
     let top_docs = collector.top_docs();
     println!("total hits: {}", top_docs.total_hits());
     for d in top_docs.score_docs() {
@@ -146,23 +139,25 @@ fn main() -> Result<()> {
         );
 
         // highlight
-        let highlight_res = hightlighter.get_best_fragments(
-            &mut field_query,
-            &leaf,
-            doc_id,
-            "title",
-            "title.raw",
-            100,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(true),
-        )?;
-        println!("    highlight: {:?}", highlight_res);
+        // let highlight_res = hightlighter.get_best_fragments(
+        //     &mut field_query,
+        //     &leaf,
+        //     doc_id,
+        //     "title",
+        //     "title.raw",
+        //     100,
+        //     None,
+        //     None,
+        //     None,
+        //     None,
+        //     None,
+        //     None,
+        //     Some(true),
+        // )?;
+        // println!("    highlight: {:?}", highlight_res);
     }
+
+    close_dir(dir_name)?;
 
     Ok(())
 }

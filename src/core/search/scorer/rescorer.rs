@@ -30,7 +30,7 @@ use core::util::DocId;
 use core::util::{IndexedContext, VariantValue};
 
 pub trait BatchScorer {
-    fn scores(&self, _score_context: Vec<&IndexedContext>) -> Result<Vec<f32>> {
+    fn scores(&self, _score_context: Vec<&IndexedContext>) -> Result<Vec<f64>> {
         unimplemented!()
     }
 }
@@ -66,8 +66,8 @@ pub trait Rescorer {
 
 pub struct RescoreRequest<C: Codec> {
     query: Box<dyn Query<C>>,
-    query_weight: f32,
-    rescore_weight: f32,
+    query_weight: f64,
+    rescore_weight: f64,
     rescore_mode: RescoreMode,
     pub window_size: usize,
     pub rescore_movedout: bool,
@@ -76,8 +76,8 @@ pub struct RescoreRequest<C: Codec> {
 impl<C: Codec> RescoreRequest<C> {
     pub fn new(
         query: Box<dyn Query<C>>,
-        query_weight: f32,
-        rescore_weight: f32,
+        query_weight: f64,
+        rescore_weight: f64,
         rescore_mode: RescoreMode,
         window_size: usize,
         rescore_movedout: bool,
@@ -103,9 +103,9 @@ pub enum RescoreMode {
 }
 
 impl RescoreMode {
-    pub fn combine(&self, primary: f32, secondary: f32) -> f32 {
+    pub fn combine(&self, primary: f64, secondary: f64) -> f64 {
         match *self {
-            RescoreMode::Avg => (primary + secondary) / 2.0f32,
+            RescoreMode::Avg => (primary + secondary) / 2.0f64,
             RescoreMode::Max => primary.max(secondary),
             RescoreMode::Min => primary.min(secondary),
             RescoreMode::Total => primary + secondary,
@@ -167,7 +167,7 @@ impl QueryRescorer {
                 let target_doc = doc_id - doc_base;
                 let mut actual_doc = scorer.doc_id();
                 if actual_doc < target_doc {
-                    actual_doc = scorer.advance(target_doc)?;
+                    actual_doc = scorer.advance(target_doc);
                 }
 
                 if actual_doc == target_doc {
@@ -207,7 +207,7 @@ impl QueryRescorer {
                 ));
                 score_upto += 1;
             } else {
-                hits[hit_upto].set_score(self.combine_score(req, current_score, false, 0.0f32));
+                hits[hit_upto].set_score(self.combine_score(req, current_score, false, 0.0f64));
             }
 
             if score_field_index >= 0 {
@@ -262,7 +262,7 @@ impl QueryRescorer {
                 let target_doc = doc_id - doc_base;
                 let mut actual_doc = scorer.doc_id();
                 if actual_doc < target_doc {
-                    actual_doc = scorer.advance(target_doc)?;
+                    actual_doc = scorer.advance(target_doc);
                 }
 
                 if actual_doc == target_doc {
@@ -270,15 +270,15 @@ impl QueryRescorer {
                         req,
                         current_score,
                         true,
-                        scorer.score()?,
+                        scorer.score(),
                     ));
                 } else {
                     // query did not match this doc
                     debug_assert!(actual_doc > target_doc);
-                    hits[hit_upto].set_score(self.combine_score(req, current_score, false, 0.0f32));
+                    hits[hit_upto].set_score(self.combine_score(req, current_score, false, 0.0f64));
                 }
             } else {
-                hits[hit_upto].set_score(self.combine_score(req, current_score, false, 0.0f32));
+                hits[hit_upto].set_score(self.combine_score(req, current_score, false, 0.0f64));
             }
 
             if score_field_index >= 0 {
@@ -356,10 +356,10 @@ impl QueryRescorer {
     fn combine_score<C: Codec>(
         &self,
         ctx: &RescoreRequest<C>,
-        last_score: f32,
+        last_score: f64,
         is_match: bool,
-        new_score: f32,
-    ) -> f32 {
+        new_score: f64,
+    ) -> f64 {
         if is_match {
             ctx.rescore_mode.combine(
                 last_score * ctx.query_weight,
@@ -426,7 +426,7 @@ impl QueryRescorer {
         let rescore = searcher.explain(req.query.as_ref(), doc)?;
         let rescore_value = rescore.value();
         let first_value = first.value();
-        let primary_weight = 1.0f32;
+        let primary_weight = 1.0f64;
 
         let prim = if first.is_match() {
             Explanation::new(
@@ -441,7 +441,7 @@ impl QueryRescorer {
         } else {
             Explanation::new(
                 false,
-                0.0f32,
+                0.0f64,
                 "First pass did not match".to_string(),
                 vec![first],
             )
@@ -451,7 +451,7 @@ impl QueryRescorer {
         // description with which ScoreMode was used.  Maybe we should add
         // QueryRescorer.explainCombine to Lucene?
         if rescore.is_match() {
-            let secondary_weight = 1.0f32;
+            let secondary_weight = 1.0f64;
             let sec = Explanation::new(
                 true,
                 rescore_value * secondary_weight,
@@ -483,7 +483,7 @@ impl QueryRescorer {
         searcher: &IS,
         req: &RescoreRequest<C>,
         top_docs: &TopDocs,
-    ) -> Result<(Vec<Option<Vec<FeatureResult>>>, Vec<f32>)> {
+    ) -> Result<(Vec<Option<Vec<FeatureResult>>>, Vec<f64>)> {
         let hits = top_docs.score_docs();
         let readers = searcher.reader().leaves();
         let weight = req.query.create_weight(searcher, true)?;
@@ -518,7 +518,7 @@ impl QueryRescorer {
                 let target_doc = doc_id - doc_base;
                 let mut actual_doc = scorer.doc_id();
                 if actual_doc < target_doc {
-                    actual_doc = scorer.advance(target_doc)?;
+                    actual_doc = scorer.advance(target_doc);
                 }
 
                 if actual_doc == target_doc {
@@ -603,5 +603,172 @@ impl Rescorer for QueryRescorer {
         doc: DocId,
     ) -> Result<Explanation> {
         self.explain_inner(searcher, req, first, doc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions, Term};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::search::query::TermQuery;
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_rescorer() {
+        // create index directory
+        let dir_name = "/tmp/rescorer";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick quick red fox jumps over the sleepy cat dog dog dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick quick brown fox jumps over the lazy dog dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog dog dog dog dog dog dog dog \
+                        dog dog dog dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let term_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "quick".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&term_query, &mut collector).unwrap();
+            let mut top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 4);
+            // println!("doc_id:{}
+            // score:{}",top_docs.score_docs()[0].doc_id(),top_docs.score_docs()[0].score());
+            // println!("doc_id:{}
+            // score:{}",top_docs.score_docs()[1].doc_id(),top_docs.score_docs()[1].score());
+            // println!("doc_id:{}
+            // score:{}",top_docs.score_docs()[2].doc_id(),top_docs.score_docs()[2].score());
+            // println!("doc_id:{}
+            // score:{}",top_docs.score_docs()[3].doc_id(),top_docs.score_docs()[3].score());
+
+            let rescore_query = TermQuery::new(
+                Term::new("title".into(), "dog".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+
+            let rescore_request = RescoreRequest::new(
+                Box::new(rescore_query),
+                1.0,
+                1.0,
+                RescoreMode::Total,
+                3,
+                true,
+            );
+
+            let query_rescorer = QueryRescorer;
+            query_rescorer
+                .rescore(&index_searcher, &rescore_request, &mut top_docs)
+                .unwrap();
+            assert_eq!(top_docs.total_hits(), 4);
+            // println!("doc_id:{}
+            // score:{}",top_docs.score_docs()[0].doc_id(),top_docs.score_docs()[0].score());
+            // println!("doc_id:{}
+            // score:{}",top_docs.score_docs()[1].doc_id(),top_docs.score_docs()[1].score());
+            // println!("doc_id:{}
+            // score:{}",top_docs.score_docs()[2].doc_id(),top_docs.score_docs()[2].score());
+            // println!("doc_id:{}
+            // score:{}",top_docs.score_docs()[3].doc_id(),top_docs.score_docs()[3].score());
+            assert_eq!(top_docs.score_docs()[0].doc_id(), 1);
+            assert_eq!(top_docs.score_docs()[1].doc_id(), 2);
+            assert_eq!(top_docs.score_docs()[2].doc_id(), 0);
+            assert_eq!(top_docs.score_docs()[3].doc_id(), 3);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

@@ -452,6 +452,7 @@ impl fmt::Display for PointRangeQuery {
     }
 }
 
+#[allow(dead_code)]
 struct PointRangeWeight {
     field: String,
     num_dims: usize,
@@ -459,8 +460,8 @@ struct PointRangeWeight {
     lower_point: Vec<u8>,
     upper_point: Vec<u8>,
     value_type: PointValueType,
-    weight: f32,
-    norm: f32,
+    weight: f64,
+    norm: f64,
 }
 
 impl PointRangeWeight {
@@ -479,8 +480,8 @@ impl PointRangeWeight {
             lower_point,
             upper_point,
             value_type,
-            weight: 0f32,
-            norm: 1f32,
+            weight: 0f64,
+            norm: 1f64,
         }
     }
 
@@ -564,12 +565,12 @@ impl<C: Codec> Weight<C> for PointRangeWeight {
         POINT_RANGE
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.weight = norm * boost;
         self.norm = norm;
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.weight * self.weight
     }
 
@@ -578,7 +579,17 @@ impl<C: Codec> Weight<C> for PointRangeWeight {
     }
 
     fn explain(&self, _reader: &LeafReaderContext<'_, C>, _doc: DocId) -> Result<Explanation> {
-        unimplemented!()
+        Ok(Explanation::new(
+            true,
+            self.weight,
+            format!("weight[{}] product of:", self,),
+            vec![Explanation::new(
+                true,
+                self.weight,
+                "weight".to_string(),
+                vec![],
+            )],
+        ))
     }
 }
 
@@ -646,7 +657,7 @@ impl<'a> IntersectVisitor for PointRangeIntersectVisitor<'a> {
             let offset = dim * bytes;
             let end = offset + bytes;
             if min_packed_value[offset..end] > self.weight.upper_point[offset..end]
-                || max_packed_value[offset..end] < self.weight.lower_point[offset..]
+                || max_packed_value[offset..end] < self.weight.lower_point[offset..end]
             {
                 return Relation::CellOutsideQuery;
             }
@@ -683,7 +694,7 @@ impl DocIterator for PointDocIterEnum {
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         match self {
             PointDocIterEnum::DocSet(i) => i.next(),
             PointDocIterEnum::All(i) => i.next(),
@@ -691,7 +702,7 @@ impl DocIterator for PointDocIterEnum {
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: i32) -> DocId {
         match self {
             PointDocIterEnum::DocSet(i) => i.advance(target),
             PointDocIterEnum::All(i) => i.advance(target),
@@ -699,7 +710,7 @@ impl DocIterator for PointDocIterEnum {
         }
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: i32) -> DocId {
         match self {
             PointDocIterEnum::DocSet(i) => i.slow_advance(target),
             PointDocIterEnum::All(i) => i.slow_advance(target),
@@ -714,36 +725,1156 @@ impl DocIterator for PointDocIterEnum {
             PointDocIterEnum::None(i) => i.cost(),
         }
     }
+}
 
-    fn matches(&mut self) -> Result<bool> {
-        match self {
-            PointDocIterEnum::DocSet(i) => i.matches(),
-            PointDocIterEnum::All(i) => i.matches(),
-            PointDocIterEnum::None(i) => i.matches(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::doc::{Field, FieldType, Fieldable, SortedNumericDocValuesField};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use std::sync::Arc;
+
+    pub struct LongPointField;
+
+    impl LongPointField {
+        pub fn new(name: &str, point: &[i64]) -> Field {
+            // debug_assert!(!point.is_empty());
+            let field = Field::new_bytes(
+                name.to_string(),
+                Self::pack(point),
+                Self::get_type(point.len()),
+            );
+            field
+        }
+
+        fn get_type(num_dims: usize) -> FieldType {
+            let mut field_type = FieldType::default();
+            field_type.set_dimensions(num_dims as u32, 8).unwrap();
+            field_type
+        }
+
+        fn pack(point: &[i64]) -> Vec<u8> {
+            // debug_assert!(!point.is_empty());
+            let mut packed = vec![0u8; point.len() * 8];
+            for dim in 0..point.len() {
+                Self::encode_dimension(point[dim], &mut packed[dim * 8..(dim + 1) * 8]);
+            }
+            packed
+        }
+
+        fn encode_dimension(value: i64, dest: &mut [u8]) {
+            long2sortable_bytes(value, dest);
         }
     }
 
-    fn match_cost(&self) -> f32 {
-        match self {
-            PointDocIterEnum::DocSet(i) => i.match_cost(),
-            PointDocIterEnum::All(i) => i.match_cost(),
-            PointDocIterEnum::None(i) => i.match_cost(),
+    pub struct IntPointField;
+
+    impl IntPointField {
+        pub fn new(name: &str, point: &[i32]) -> Field {
+            let field = Field::new_bytes(
+                name.to_string(),
+                Self::pack(point),
+                Self::get_type(point.len()),
+            );
+            field
+        }
+
+        fn get_type(num_dims: usize) -> FieldType {
+            let mut field_type = FieldType::default();
+            field_type.set_dimensions(num_dims as u32, 4).unwrap();
+            field_type
+        }
+
+        fn pack(point: &[i32]) -> Vec<u8> {
+            debug_assert!(!point.is_empty());
+            let mut packed = vec![0u8; point.len() * 4];
+            for dim in 0..point.len() {
+                Self::encode_dimension(point[dim], &mut packed[dim * 4..(dim + 1) * 4]);
+            }
+            packed
+        }
+
+        fn encode_dimension(value: i32, dest: &mut [u8]) {
+            int2sortable_bytes(value, dest);
         }
     }
 
-    fn approximate_next(&mut self) -> Result<DocId> {
-        match self {
-            PointDocIterEnum::DocSet(i) => i.approximate_next(),
-            PointDocIterEnum::All(i) => i.approximate_next(),
-            PointDocIterEnum::None(i) => i.approximate_next(),
+    pub struct FloatPointField;
+
+    impl FloatPointField {
+        pub fn new(name: &str, point: &[f32]) -> Field {
+            let field = Field::new_bytes(
+                name.to_string(),
+                Self::pack(point),
+                Self::get_type(point.len()),
+            );
+            field
+        }
+
+        fn pack(point: &[f32]) -> Vec<u8> {
+            debug_assert!(!point.is_empty());
+
+            let mut packed = vec![0u8; point.len() * 4];
+            for i in 0..point.len() {
+                Self::encode_dimension(point[i], &mut packed[i * 4..]);
+            }
+            packed
+        }
+
+        fn get_type(length: usize) -> FieldType {
+            let mut field_type = FieldType::default();
+            field_type.set_dimensions(length as u32, 4).unwrap();
+            field_type
+        }
+
+        fn encode_dimension(value: f32, dest: &mut [u8]) {
+            int2sortable_bytes(float2sortable_int(value), dest);
         }
     }
 
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        match self {
-            PointDocIterEnum::DocSet(i) => i.approximate_advance(target),
-            PointDocIterEnum::All(i) => i.approximate_advance(target),
-            PointDocIterEnum::None(i) => i.approximate_advance(target),
+    pub struct DoublePointField;
+
+    impl DoublePointField {
+        pub fn new(name: &str, point: &[f64]) -> Field {
+            debug_assert!(!point.is_empty());
+            let field = Field::new_bytes(
+                name.to_string(),
+                Self::pack(point),
+                Self::get_type(point.len()),
+            );
+            field
         }
+
+        fn get_type(num_dims: usize) -> FieldType {
+            let mut field_type = FieldType::default();
+            field_type.set_dimensions(num_dims as u32, 8).unwrap();
+            field_type
+        }
+
+        fn pack(point: &[f64]) -> Vec<u8> {
+            debug_assert!(!point.is_empty());
+            let mut packed = vec![0u8; point.len() * 8];
+            for dim in 0..point.len() {
+                Self::encode_dimension(point[dim], &mut packed[dim * 8..(dim + 1) * 8]);
+            }
+            packed
+        }
+
+        fn encode_dimension(value: f64, dest: &mut [u8]) {
+            long2sortable_bytes(double2sortable_long(value), dest);
+        }
+    }
+
+    //   多维还未实现
+    // fn test_point_range_query_long_multi() {
+    // create index directory
+    // let dir_name = "/tmp/point_range_quer_long_single";
+    // let directory = Arc::new(open_dir(dir_name).unwrap());
+    // create index writer
+    // let config = Arc::new(IndexWriterConfig::default());
+    // let writer = IndexWriter::new(directory, config).unwrap();
+    //
+    // {
+    // let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+    // add indexed text field
+    // let v:i64 = 1;
+    // doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+    // doc.push(Box::new(LongPointField::new("title", &vec![v])));
+    // let v:i64 = 2;
+    // doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+    // let v:Vec<i64> = vec![1, 2];
+    // doc.push(Box::new(LongPointField::new("title", &v)));
+    // add the document
+    // writer.add_document(doc).unwrap();
+    // }
+    //
+    // flush to disk
+    // writer.commit().unwrap();
+    // new index search
+    // let reader = writer.get_reader(true, false).unwrap();
+    // let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+    //
+    // {
+    // let lower:Vec<i64> = vec![1, 1];
+    // let upper:Vec<i64> = vec![2, 2];
+    // let query = LongPoint::new_multi_range_query(
+    // "title".into(),
+    // &lower,
+    // &upper,
+    // ).unwrap();
+    //
+    // let mut collector = TopDocsCollector::new(10);
+    // index_searcher.search(&(*query), &mut collector).unwrap();
+    // let top_docs = collector.top_docs();
+    // assert_eq!(top_docs.total_hits(), 1);
+    // }
+    //
+    // close_dir(dir_name).unwrap();
+    // }
+
+    #[test]
+    fn test_point_range_weight_int() {
+        // create index directory
+        let dir_name = "/tmp/point_range_weight_int";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i32 = 1;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title", v as i64,
+            )));
+            doc.push(Box::new(IntPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i32 = 2;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title", v as i64,
+            )));
+            doc.push(Box::new(IntPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i32 = 3;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title", v as i64,
+            )));
+            doc.push(Box::new(IntPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let lower: i32 = 1;
+            let upper: i32 = 3;
+            let query = PointRangeQuery::new(
+                "title".into(),
+                IntPoint::pack(&[lower]),
+                IntPoint::pack(&[upper]),
+                1,
+                PointValueType::Integer,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+
+            let weight = query.create_weight(&index_searcher, true).unwrap();
+            println!("point_range_weight_weight = {}", weight);
+            let reader = writer.get_reader(true, false).unwrap();
+            for reader in reader.leaves() {
+                let explanation = weight.explain(&reader, 0).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = weight.query_type();
+            assert_eq!(query_type, "point_range");
+            let needs_scores = weight.needs_scores();
+            assert_eq!(needs_scores, false);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_point_range_query_int_single() {
+        // create index directory
+        let dir_name = "/tmp/point_range_query_int_single";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i32 = 1;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title", v as i64,
+            )));
+            doc.push(Box::new(IntPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i32 = 2;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title", v as i64,
+            )));
+            doc.push(Box::new(IntPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i32 = 3;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title", v as i64,
+            )));
+            doc.push(Box::new(IntPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let lower: i32 = 1;
+            let upper: i32 = 3;
+            let query = IntPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+        }
+
+        {
+            let lower: i32 = 1;
+            let upper: i32 = 2;
+            let query = IntPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let lower: i32 = 2;
+            let upper: i32 = 3;
+            let query = IntPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let lower: i32 = 2;
+            let upper: i32 = 2;
+            let query = IntPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            let lower: i32 = 0;
+            let upper: i32 = 0;
+            let query = IntPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let lower: i32 = 4;
+            let upper: i32 = 5;
+            let query = IntPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let exact: i32 = 2;
+            let query = IntPoint::new_exact_query("title".into(), exact).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_point_range_weight_long() {
+        // create index directory
+        let dir_name = "/tmp/point_range_weight_long";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i64 = 1;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+            doc.push(Box::new(LongPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i64 = 2;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+            doc.push(Box::new(LongPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i64 = 3;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+            doc.push(Box::new(LongPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let lower: i64 = 1;
+            let upper: i64 = 3;
+            let query = PointRangeQuery::new(
+                "title".into(),
+                LongPoint::pack(&[lower]),
+                LongPoint::pack(&[upper]),
+                1,
+                PointValueType::Long,
+            )
+            .unwrap();
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+
+            let weight = query.create_weight(&index_searcher, true).unwrap();
+            println!("point_range_weight_weight = {}", weight);
+            let reader = writer.get_reader(true, false).unwrap();
+            for reader in reader.leaves() {
+                let explanation = weight.explain(&reader, 0).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = weight.query_type();
+            assert_eq!(query_type, "point_range");
+            let needs_scores = weight.needs_scores();
+            assert_eq!(needs_scores, false);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_point_range_query_long_single() {
+        // create index directory
+        let dir_name = "/tmp/point_range_query_long_single";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i64 = 1;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+            doc.push(Box::new(LongPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i64 = 2;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+            doc.push(Box::new(LongPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: i64 = 3;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new("title", v)));
+            doc.push(Box::new(LongPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let lower: i64 = 1;
+            let upper: i64 = 3;
+            let query = LongPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+        }
+
+        {
+            let lower: i64 = 1;
+            let upper: i64 = 2;
+            let query = LongPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let lower: i64 = 2;
+            let upper: i64 = 3;
+            let query = LongPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let lower: i64 = 2;
+            let upper: i64 = 2;
+            let query = LongPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            let lower: i64 = 0;
+            let upper: i64 = 0;
+            let query = LongPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let lower: i64 = 4;
+            let upper: i64 = 5;
+            let query = LongPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let exact: i64 = 2;
+            let query = LongPoint::new_exact_query("title".into(), exact).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_point_range_weight_double() {
+        // create index directory
+        let dir_name = "/tmp/point_range_weight_double";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 1.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                double2sortable_long(v),
+            )));
+            doc.push(Box::new(DoublePointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 2.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                double2sortable_long(v),
+            )));
+            doc.push(Box::new(DoublePointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 3.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                double2sortable_long(v),
+            )));
+            doc.push(Box::new(DoublePointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let lower: f64 = 1.0;
+            let upper: f64 = 3.0;
+            let query = PointRangeQuery::new(
+                "title".into(),
+                DoublePoint::pack(&[lower]),
+                DoublePoint::pack(&[upper]),
+                1,
+                PointValueType::Double,
+            )
+            .unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+
+            let weight = query.create_weight(&index_searcher, true).unwrap();
+            println!("point_range_weight_weight = {}", weight);
+            let reader = writer.get_reader(true, false).unwrap();
+            for reader in reader.leaves() {
+                let explanation = weight.explain(&reader, 0).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = weight.query_type();
+            assert_eq!(query_type, "point_range");
+            let needs_scores = weight.needs_scores();
+            assert_eq!(needs_scores, false);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_point_range_query_double_single() {
+        // create index directory
+        let dir_name = "/tmp/point_range_query_double_single";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 1.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                double2sortable_long(v),
+            )));
+            doc.push(Box::new(DoublePointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 2.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                double2sortable_long(v),
+            )));
+            doc.push(Box::new(DoublePointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f64 = 3.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                double2sortable_long(v),
+            )));
+            doc.push(Box::new(DoublePointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let lower: f64 = 1.0;
+            let upper: f64 = 3.0;
+            let query = DoublePoint::new_range_query(
+                "title".into(),
+                DoublePoint::next_up(lower),
+                DoublePoint::next_down(upper),
+            )
+            .unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            let lower: f64 = 1.0;
+            let upper: f64 = 3.0;
+            let query = DoublePoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+        }
+
+        {
+            let lower: f64 = 1.0;
+            let upper: f64 = 3.0;
+            let query = DoublePoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+        }
+
+        {
+            let lower: f64 = 1.0;
+            let upper: f64 = 2.0;
+            let query = DoublePoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let lower: f64 = 2.0;
+            let upper: f64 = 3.0;
+            let query = DoublePoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let lower: f64 = 2.0;
+            let upper: f64 = 2.0;
+            let query = DoublePoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            let lower: f64 = 0.0;
+            let upper: f64 = 0.0;
+            let query = DoublePoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let lower: f64 = 4.0;
+            let upper: f64 = 5.0;
+            let query = DoublePoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let exact: f64 = 2.0;
+            let query = DoublePoint::new_exact_query("title".into(), exact).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_point_range_weight_float() {
+        // create index directory
+        let dir_name = "/tmp/point_range_weight_float";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f32 = 1.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                float2sortable_int(v) as i64,
+            )));
+            doc.push(Box::new(FloatPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f32 = 2.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                float2sortable_int(v) as i64,
+            )));
+            doc.push(Box::new(FloatPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f32 = 3.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                float2sortable_int(v) as i64,
+            )));
+            doc.push(Box::new(FloatPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let lower: f32 = 1.0;
+            let upper: f32 = 3.0;
+            let query = PointRangeQuery::new(
+                "title".into(),
+                FloatPoint::pack(&[lower]),
+                FloatPoint::pack(&[upper]),
+                1,
+                PointValueType::Float,
+            )
+            .unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+
+            let weight = query.create_weight(&index_searcher, true).unwrap();
+            println!("point_range_weight_weight = {}", weight);
+            let reader = writer.get_reader(true, false).unwrap();
+            for reader in reader.leaves() {
+                let explanation = weight.explain(&reader, 0).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = weight.query_type();
+            assert_eq!(query_type, "point_range");
+            let needs_scores = weight.needs_scores();
+            assert_eq!(needs_scores, false);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_point_range_query_float_single() {
+        // create index directory
+        let dir_name = "/tmp/point_range_query_float_single";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f32 = 1.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                float2sortable_int(v) as i64,
+            )));
+            doc.push(Box::new(FloatPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f32 = 2.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                float2sortable_int(v) as i64,
+            )));
+            doc.push(Box::new(FloatPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let v: f32 = 3.0;
+            // let bytes = IntPoint::pack(&nums);
+            doc.push(Box::new(SortedNumericDocValuesField::new(
+                "title",
+                float2sortable_int(v) as i64,
+            )));
+            doc.push(Box::new(FloatPointField::new("title", &vec![v])));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let lower: f32 = 1.0;
+            let upper: f32 = 3.0;
+            let query = FloatPoint::new_range_query(
+                "title".into(),
+                FloatPoint::next_up(lower),
+                FloatPoint::next_down(upper),
+            )
+            .unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            let lower: f32 = 1.0;
+            let upper: f32 = 3.0;
+            let query = FloatPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 3);
+        }
+
+        {
+            let lower: f32 = 1.0;
+            let upper: f32 = 2.0;
+            let query = FloatPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let lower: f32 = 2.0;
+            let upper: f32 = 3.0;
+            let query = FloatPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 2);
+        }
+
+        {
+            let lower: f32 = 2.0;
+            let upper: f32 = 2.0;
+            let query = FloatPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        {
+            let lower: f32 = 0.0;
+            let upper: f32 = 0.0;
+            let query = FloatPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let lower: f32 = 4.0;
+            let upper: f32 = 5.0;
+            let query = FloatPoint::new_range_query("title".into(), lower, upper).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+        }
+
+        {
+            let exact: f32 = 2.0;
+            let query = FloatPoint::new_exact_query("title".into(), exact).unwrap();
+            println!("point_range_query = {}", query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&(*query), &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

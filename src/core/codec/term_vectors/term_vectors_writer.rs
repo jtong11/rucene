@@ -34,7 +34,7 @@ use core::util::BytesRef;
 use core::util::{BitsRequired, UnsignedShift};
 use core::util::{Compress, CompressionMode, Compressor};
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 
 use std::collections::BTreeSet;
 
@@ -904,8 +904,15 @@ impl<O: IndexOutput> TermVectorsWriter for CompressingTermVectorsWriter<O> {
         debug_assert!(cur_field.has_positions == positions.is_some());
         debug_assert!(cur_field.has_offsets == offsets.is_some());
 
-        let positions = positions.unwrap();
-        let offsets = offsets.unwrap();
+        let positions = match positions {
+            Some(positions) => positions,
+            _ => bail!(IllegalState("positions is none".into())),
+        };
+
+        let offsets = match offsets {
+            Some(offsets) => offsets,
+            _ => bail!(IllegalState("offsets is none".into())),
+        };
 
         if cur_field.has_positions {
             let pos_start = cur_field.pos_start + cur_field.total_positions;

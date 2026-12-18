@@ -11,7 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::btree_map::Keys;
 use std::collections::BTreeMap;
@@ -1459,7 +1458,10 @@ impl TermIterator for SegmentTermIteratorInner {
             }
         } else {
             self.target_before_current_length = 0;
-            let arc = self.field_reader().index.as_ref().unwrap().root_arc();
+            let arc = match self.field_reader().index.as_ref() {
+                Some(arc) => arc.root_arc(),
+                _ => bail!(IllegalState("field_reader.index is none.".into())),
+            };
             self.arcs[0] = arc;
             arc_idx = 0;
 
@@ -1467,7 +1469,10 @@ impl TermIterator for SegmentTermIteratorInner {
             debug_assert!(self.arcs[0].is_final());
             debug_assert!(self.arcs[0].output.is_some());
 
-            output = self.arcs[0].output.clone().unwrap();
+            output = match self.arcs[0].output.clone() {
+                Some(output) => output,
+                _ => bail!(IllegalState("arcs[0].output is none.".into())),
+            };
             self.current_frame_ord = self.stack[0].ord;
             target_upto = 0;
             let cur_output = if let Some(ref out) = self.arcs[0].next_final_output {
@@ -1649,15 +1654,20 @@ impl TermIterator for SegmentTermIteratorInner {
             }
         } else {
             self.target_before_current_length = 0;
-            let arc = self.field_reader().index.as_ref().unwrap().root_arc();
+            let arc = match self.field_reader().index.as_ref() {
+                Some(arc) => arc.root_arc(),
+                _ => bail!(IllegalState("field_reader.index is none".into())),
+            };
             self.arcs[0] = arc;
             arc_idx = 0;
 
             // Empty string prefix must have an output (block) in the index!
             debug_assert!(self.arcs[0].is_final());
             debug_assert!(self.arcs[0].output.is_some());
-
-            output = self.arcs[0].output.clone().unwrap();
+            output = match self.arcs[0].output.clone() {
+                Some(output) => output,
+                _ => bail!(IllegalState("arcs[0].output is none.".into())),
+            };
             self.current_frame_ord = self.stack[0].ord;
             target_upto = 0;
             let cur_output = if let Some(ref out) = self.arcs[0].next_final_output {
@@ -1750,7 +1760,7 @@ impl TermIterator for SegmentTermIteratorInner {
     }
 
     fn seek_exact_ord(&mut self, _ord: i64) -> Result<()> {
-        unimplemented!()
+        bail!(UnsupportedOperation("seek_exact_ord".to_string()))
     }
 
     fn seek_exact_state(&mut self, text: &[u8], state: &Self::TermState) -> Result<()> {
@@ -1773,7 +1783,7 @@ impl TermIterator for SegmentTermIteratorInner {
     }
 
     fn ord(&self) -> Result<i64> {
-        bail!(UnsupportedOperation(Cow::Borrowed("")))
+        bail!(UnsupportedOperation("ord".to_string()))
     }
 
     fn doc_freq(&mut self) -> Result<i32> {

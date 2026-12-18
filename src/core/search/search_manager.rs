@@ -61,11 +61,11 @@ impl<C: Codec, T, SF: SearcherFactory<C>> SearcherManager<C, T, SF> {
         MP: MergePolicy,
     {
         let reader = writer.get_reader(apply_all_deletes, write_all_deletes)?;
-        Self::new(reader, searcher_factory, refresh_listener)
+        Self::new(Some(reader), searcher_factory, refresh_listener)
     }
 
     pub fn new<D, MS, MP>(
-        reader: StandardDirectoryReader<D, C, MS, MP>,
+        reader: Option<StandardDirectoryReader<D, C, MS, MP>>,
         searcher_factory: SF,
         refresh_listener: Option<T>,
     ) -> Result<Self>
@@ -74,8 +74,13 @@ impl<C: Codec, T, SF: SearcherFactory<C>> SearcherManager<C, T, SF> {
         MS: MergeScheduler,
         MP: MergePolicy,
     {
-        let current = searcher_factory.new_searcher(Arc::new(reader))?;
-        let manager_base = ReferenceManagerBase::new(Arc::new(current));
+        let current = if let Some(reader) = reader {
+            Some(Arc::new(searcher_factory.new_searcher(Arc::new(reader))?))
+        } else {
+            None
+        };
+
+        let manager_base = ReferenceManagerBase::new(current);
         Ok(SearcherManager {
             searcher_factory,
             manager_base,
@@ -142,11 +147,11 @@ pub struct ReferenceManagerBase<T: ?Sized> {
 }
 
 impl<T: ?Sized> ReferenceManagerBase<T> {
-    pub fn new(current: Arc<T>) -> Self {
+    pub fn new(current: Option<Arc<T>>) -> Self {
         Self {
             lock: Mutex::new(()),
             refresh_lock: Mutex::new(()),
-            current: Some(current),
+            current,
         }
     }
     fn ensure_open(&self) -> Result<()> {
@@ -200,7 +205,7 @@ pub trait ReferenceManager<T: ?Sized, RL: RefreshListener> {
                 if self.try_inc_ref(cur)? {
                     return Ok(Arc::clone(cur));
                 }
-            // TODO double check for ref count
+                // TODO double check for ref count
             } else {
                 bail!(IllegalState(
                     "this ReferenceManager is closed - this is likely a bug when the reference \

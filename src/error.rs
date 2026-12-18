@@ -18,7 +18,6 @@ use core::index;
 use core::search;
 use core::search::collector;
 
-use std::borrow::Cow;
 use std::sync::PoisonError;
 
 error_chain! {
@@ -30,14 +29,14 @@ error_chain! {
             description("a thread holding the locked panicked and poisoned the lock")
         }
 
-        IllegalState(desc: String) {
-            description(desc)
-            display("Illegal state: {}", desc)
+        IllegalState(errmsg: String) {
+            description(errmsg)
+            display("Illegal state: {}", errmsg)
         }
 
-        IllegalArgument(desc: String) {
-            description(desc)
-            display("Illegal argument: {}", desc)
+        IllegalArgument(errmsg: String) {
+            description(errmsg)
+            display("Illegal argument: {}", errmsg)
         }
 
         UnexpectedEOF(errmsg: String) {
@@ -50,7 +49,7 @@ error_chain! {
             display("Corrupt Index: {}", errmsg)
         }
 
-        UnsupportedOperation(errmsg: Cow<'static, str>) {
+        UnsupportedOperation(errmsg: String) {
             description(errmsg),
             display("Unsupported Operation: {}", errmsg)
         }

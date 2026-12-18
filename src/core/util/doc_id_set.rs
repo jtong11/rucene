@@ -18,7 +18,6 @@ use core::util::bit_set::{FixedBitSet, ImmutableBitSet};
 use core::util::packed::{EliasFanoDecoder, EliasFanoEncoder, NO_MORE_VALUES};
 use core::util::DocId;
 use error::ErrorKind::*;
-use std::borrow::Cow;
 use std::sync::Arc;
 
 pub struct BitDocIdSet<T: ImmutableBitSet> {
@@ -79,18 +78,18 @@ impl<T: ImmutableBitSet> DocIterator for BitSetDocIterator<T> {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         let next = self.doc + 1;
         self.advance(next)
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         if target >= self.length as i32 {
             self.doc = NO_MORE_DOCS;
         } else {
             self.doc = self.bits.next_set_bit(target as usize);
         }
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -156,20 +155,20 @@ impl DocIterator for IntArrayDocIterator {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         self.i += 1;
         self.doc = self.docs[self.i as usize];
-        Ok(self.doc)
+        self.doc
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         let adv = match self.docs[(self.i + 1) as usize..self.length].binary_search(&target) {
             Ok(x) => x,
             Err(e) => e,
         };
         self.i += (adv + 1) as i32;
         self.doc = self.docs[self.i as usize];
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -243,17 +242,17 @@ impl DocIterator for ShortArrayDocIterator {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         self.i += 1;
         if self.i as usize >= self.length {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
             self.doc = i32::from(unsafe { *self.docs.as_ptr().offset(self.i as isize) });
-            Ok(self.doc)
+            self.doc
         }
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         self.doc = if (self.i + 1) as usize >= self.length {
             NO_MORE_DOCS
         } else {
@@ -271,7 +270,7 @@ impl DocIterator for ShortArrayDocIterator {
             }
         };
 
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -326,31 +325,31 @@ impl<DI: DocIterator> DocIterator for NotDocIterator<DI> {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         let adv = self.doc + 1;
         self.advance(adv)
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         self.doc = target;
 
         if self.doc > self.next_skipped_doc {
-            self.next_skipped_doc = self.iterator.advance(self.doc)?;
+            self.next_skipped_doc = self.iterator.advance(self.doc);
         }
 
         loop {
             if self.doc >= self.max_doc {
                 self.doc = NO_MORE_DOCS;
-                return Ok(self.doc);
+                return self.doc;
             }
 
             debug_assert!(self.doc <= self.next_skipped_doc);
             if self.doc != self.next_skipped_doc {
-                return Ok(self.doc);
+                return self.doc;
             }
 
             self.doc += 1;
-            self.next_skipped_doc = self.iterator.next()?;
+            self.next_skipped_doc = self.iterator.next();
         }
     }
 
@@ -384,7 +383,7 @@ impl EliasFanoDocIdSet {
             &mut *(self.ef_encoder.as_ref() as *const EliasFanoEncoder as *mut EliasFanoEncoder)
         };
         while self.ef_encoder.num_encoded < self.ef_encoder.num_values {
-            let x = disi.next()?;
+            let x = disi.next();
             if x == NO_MORE_DOCS {
                 bail!(IllegalArgument(format!(
                     "disi has {} docs, but at least {} are required.",
@@ -402,10 +401,10 @@ impl DocIdSet for EliasFanoDocIdSet {
 
     fn iterator(&self) -> Result<Option<Self::Iter>> {
         if self.ef_encoder.last_encoded >= NO_MORE_DOCS as i64 {
-            bail!(UnsupportedOperation(Cow::Owned(format!(
+            bail!(UnsupportedOperation(format!(
                 "Highest encoded value too high for NO_MORE_DOCS: {}",
                 self.ef_encoder.last_encoded
-            ))));
+            )));
         }
         Ok(Some(EliasFanoDocIdSetIterator::new(
             self.ef_encoder.clone(),
@@ -441,15 +440,15 @@ impl DocIterator for EliasFanoDocIdSetIterator {
         self.cur_docid
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         let v = self.ef_decoder.next_value();
-        Ok(self.set_cur_doc_id(v))
+        self.set_cur_doc_id(v)
         // Ok(self.set_cur_doc_id(self.ef_decoder.next_value()))
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: i32) -> DocId {
         let v = self.ef_decoder.advance_to_value(target as i64);
-        Ok(self.set_cur_doc_id(v))
+        self.set_cur_doc_id(v)
         // Ok(self.set_cur_doc_id(self.ef_decoder.advance_to_value(target as i64)))
     }
 
@@ -482,7 +481,7 @@ impl DocIterator for DocIdSetDocIterEnum {
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         match self {
             DocIdSetDocIterEnum::ShortArray(i) => i.next(),
             DocIdSetDocIterEnum::IntArray(i) => i.next(),
@@ -491,7 +490,7 @@ impl DocIterator for DocIdSetDocIterEnum {
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: i32) -> DocId {
         match self {
             DocIdSetDocIterEnum::ShortArray(i) => i.advance(target),
             DocIdSetDocIterEnum::IntArray(i) => i.advance(target),
@@ -500,7 +499,7 @@ impl DocIterator for DocIdSetDocIterEnum {
         }
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: i32) -> DocId {
         match self {
             DocIdSetDocIterEnum::ShortArray(i) => i.slow_advance(target),
             DocIdSetDocIterEnum::IntArray(i) => i.slow_advance(target),
@@ -517,72 +516,28 @@ impl DocIterator for DocIdSetDocIterEnum {
             DocIdSetDocIterEnum::BitDocId(i) => i.cost(),
         }
     }
-
-    fn matches(&mut self) -> Result<bool> {
-        match self {
-            DocIdSetDocIterEnum::ShortArray(i) => i.matches(),
-            DocIdSetDocIterEnum::IntArray(i) => i.matches(),
-            DocIdSetDocIterEnum::NotDocId(i) => i.matches(),
-            DocIdSetDocIterEnum::BitDocId(i) => i.matches(),
-        }
-    }
-
-    fn match_cost(&self) -> f32 {
-        match self {
-            DocIdSetDocIterEnum::ShortArray(i) => i.match_cost(),
-            DocIdSetDocIterEnum::IntArray(i) => i.match_cost(),
-            DocIdSetDocIterEnum::NotDocId(i) => i.match_cost(),
-            DocIdSetDocIterEnum::BitDocId(i) => i.match_cost(),
-        }
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        match self {
-            DocIdSetDocIterEnum::ShortArray(i) => i.approximate_next(),
-            DocIdSetDocIterEnum::IntArray(i) => i.approximate_next(),
-            DocIdSetDocIterEnum::NotDocId(i) => i.approximate_next(),
-            DocIdSetDocIterEnum::BitDocId(i) => i.approximate_next(),
-        }
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        match self {
-            DocIdSetDocIterEnum::ShortArray(i) => i.approximate_advance(target),
-            DocIdSetDocIterEnum::IntArray(i) => i.approximate_advance(target),
-            DocIdSetDocIterEnum::NotDocId(i) => i.approximate_advance(target),
-            DocIdSetDocIterEnum::BitDocId(i) => i.approximate_advance(target),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use error::Result;
+
     #[test]
-    fn ef_doc_id_set() -> Result<()> {
+    fn test_ef_doc_id_set() -> Result<()> {
         let doc_ids = IntArrayDocIdSet::new(vec![2, 3, 5, 7, 11, 13, 24, NO_MORE_DOCS], 7)
             .iterator()?
             .unwrap();
         let mut efs = EliasFanoDocIdSet::new(7, 24)?;
         efs.encode_from_disi(doc_ids)?;
         let mut docs = efs.iterator()?.unwrap();
-        // assert_eq!(docs.next().unwrap(), 2);
-        // assert_eq!(docs.next().unwrap(), 3);
-        // assert_eq!(docs.next().unwrap(), 5);
-        // assert_eq!(docs.next().unwrap(), 7);
-        // assert_eq!(docs.next().unwrap(), 11);
-        // assert_eq!(docs.next().unwrap(), 13);
-        // assert_eq!(docs.next().unwrap(), 24);
-        // assert_eq!(docs.next().unwrap(), NO_MORE_DOCS);
-        assert_eq!(docs.advance(6).unwrap(), 7);
-        assert_eq!(docs.advance(14).unwrap(), 24);
-        // assert_eq!(docs.advance(25).unwrap(), NO_MORE_DOCS);
+        assert_eq!(docs.advance(6), 7);
+        assert_eq!(docs.advance(14), 24);
         Ok(())
     }
 
     #[test]
-    fn ef_large() -> Result<()> {
+    fn test_ef_large() -> Result<()> {
         const NUM: usize = 256;
         let mut ds = vec![NO_MORE_DOCS; NUM];
         for i in 0..ds.len() - 1 {
@@ -594,21 +549,17 @@ mod tests {
         let doc_ids = IntArrayDocIdSet::new(ds, length - 1).iterator()?.unwrap();
         let mut efs = EliasFanoDocIdSet::new((length - 1) as i64, upper_bound as i64)?;
         efs.encode_from_disi(doc_ids)?;
-        for i in &efs.ef_encoder.upper_longs {
-            println!("WJJ->{}", i);
-        }
+
         let mut docs = efs.iterator()?.unwrap();
-        // assert_eq!(docs.advance(130).unwrap(), 130);
-        // println!("efs: {:?}", efs);
         for i in 0..255 {
-            assert_eq!(docs.next().unwrap(), i);
+            assert_eq!(docs.next(), i);
         }
-        // assert_eq!(docs.advance(upper_bound).unwrap(), upper_bound);
+
         Ok(())
     }
 
     #[test]
-    fn ef_test() -> Result<()> {
+    fn test_ef_test() -> Result<()> {
         const NUM: usize = 5e7 as usize;
         let mut ds = vec![NO_MORE_DOCS; NUM];
         for i in 0..ds.len() - 1 {
@@ -620,17 +571,10 @@ mod tests {
         let doc_ids = IntArrayDocIdSet::new(ds, length - 1).iterator()?.unwrap();
         let mut efs = EliasFanoDocIdSet::new((length - 1) as i64, upper_bound as i64)?;
         efs.encode_from_disi(doc_ids)?;
-        // for i in &efs.ef_encoder.upper_longs {
-        // println!("WJJ->{}", i);
-        // }
+
         let mut docs = efs.iterator()?.unwrap();
-        // assert_eq!(docs.advance(130).unwrap(), 130);
-        // println!("efs: {:?}", efs);
-        // for i in 0..NUM - 1 {
-        // assert_eq!(docs.next().unwrap(), i as i32 * 10);
-        // }
-        // assert_eq!(docs.advance(499999980).unwrap(), 499999980);
-        assert_eq!(docs.advance(25010008).unwrap(), 25010010);
+
+        assert_eq!(docs.advance(25010008), 25010010);
         Ok(())
     }
 }

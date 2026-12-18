@@ -128,7 +128,13 @@ pub trait Collector {
     /// Note: This is called in an inner search loop. For good search performance,
     /// implementations of this method should not call `IndexSearcher::doc(DocId)` on every hit.
     /// Doing so can slow searches by an order of magnitude or more.
-    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S) -> Result<()>;
+    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S);
+
+    /// return if terminate or not
+    fn collect_terminate<S: Scorer + ?Sized>(&mut self, doc: DocId, scorer: &mut S) -> bool {
+        self.collect(doc, scorer);
+        false
+    }
 }
 
 impl<'a, T: Collector + 'a> Collector for &'a mut T {
@@ -136,8 +142,12 @@ impl<'a, T: Collector + 'a> Collector for &'a mut T {
         (**self).needs_scores()
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, doc: i32, scorer: &mut S) -> Result<()> {
+    fn collect<S: Scorer + ?Sized>(&mut self, doc: i32, scorer: &mut S) {
         (**self).collect(doc, scorer)
+    }
+
+    fn collect_terminate<S: Scorer + ?Sized>(&mut self, doc: i32, scorer: &mut S) -> bool {
+        (**self).collect_terminate(doc, scorer)
     }
 }
 

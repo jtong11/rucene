@@ -13,14 +13,15 @@
 
 use core::codec::Codec;
 use core::index::reader::LeafReaderContext;
-use core::search::collector;
 use core::search::collector::{Collector, ParallelLeafCollector, SearchCollector};
 use core::search::scorer::Scorer;
 use core::util::external::Volatile;
 use core::util::DocId;
-use error::{ErrorKind, Result};
+use error::Result;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+const TIMEOUT_CHECK_POINT: i32 = 1;
 
 /// the `TimeoutCollector` collector is used to timeout search requests that
 /// take longer than the maximum allowed search time limit.
@@ -35,6 +36,7 @@ pub struct TimeoutCollector {
     timeout_duration: Duration,
     start_time: SystemTime,
     timeout: Arc<Volatile<bool>>,
+    check_point: i32,
 }
 
 impl TimeoutCollector {
@@ -43,6 +45,7 @@ impl TimeoutCollector {
             timeout_duration,
             start_time,
             timeout: Arc::new(Volatile::new(false)),
+            check_point: TIMEOUT_CHECK_POINT,
         }
     }
 
@@ -83,15 +86,35 @@ impl Collector for TimeoutCollector {
         false
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, _doc: DocId, _scorer: &mut S) -> Result<()> {
-        let now = SystemTime::now();
-        if self.start_time < now && now.duration_since(self.start_time)? >= self.timeout_duration {
-            self.timeout.write(true);
-            bail!(ErrorKind::Collector(
-                collector::ErrorKind::CollectionTimeout,
-            ))
+    fn collect<S: Scorer + ?Sized>(&mut self, _doc: DocId, _scorer: &mut S) {
+        self.check_point -= 1;
+        if self.check_point <= 0 {
+            self.check_point = TIMEOUT_CHECK_POINT;
+
+            let now = SystemTime::now();
+            if self.start_time < now
+                && now.duration_since(self.start_time).unwrap() >= self.timeout_duration
+            {
+                self.timeout.write(true);
+            }
         }
-        Ok(())
+    }
+
+    fn collect_terminate<S: Scorer + ?Sized>(&mut self, _doc: DocId, _scorer: &mut S) -> bool {
+        self.check_point -= 1;
+        if self.check_point <= 0 {
+            self.check_point = TIMEOUT_CHECK_POINT;
+
+            let now = SystemTime::now();
+            if self.start_time < now
+                && now.duration_since(self.start_time).unwrap() >= self.timeout_duration
+            {
+                self.timeout.write(true);
+                return true;
+            }
+        }
+
+        false
     }
 }
 
@@ -99,6 +122,7 @@ pub struct TimeoutLeafCollector {
     timeout_duration: Duration,
     start_time: SystemTime,
     timeout: Arc<Volatile<bool>>,
+    check_point: i32,
 }
 
 impl TimeoutLeafCollector {
@@ -111,6 +135,7 @@ impl TimeoutLeafCollector {
             timeout_duration,
             start_time,
             timeout,
+            check_point: TIMEOUT_CHECK_POINT,
         }
     }
 }
@@ -120,15 +145,35 @@ impl Collector for TimeoutLeafCollector {
         false
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) -> Result<()> {
-        let now = SystemTime::now();
-        if self.start_time < now && now.duration_since(self.start_time)? >= self.timeout_duration {
-            self.timeout.write(true);
-            bail!(ErrorKind::Collector(
-                collector::ErrorKind::CollectionTerminated,
-            ))
+    fn collect<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) {
+        self.check_point -= 1;
+        if self.check_point <= 0 {
+            self.check_point = TIMEOUT_CHECK_POINT;
+
+            let now = SystemTime::now();
+            if self.start_time < now
+                && now.duration_since(self.start_time).unwrap() >= self.timeout_duration
+            {
+                self.timeout.write(true);
+            }
         }
-        Ok(())
+    }
+
+    fn collect_terminate<S: Scorer + ?Sized>(&mut self, _doc: i32, _scorer: &mut S) -> bool {
+        self.check_point -= 1;
+        if self.check_point <= 0 {
+            self.check_point = TIMEOUT_CHECK_POINT;
+
+            let now = SystemTime::now();
+            if self.start_time < now
+                && now.duration_since(self.start_time).unwrap() >= self.timeout_duration
+            {
+                self.timeout.write(true);
+                return true;
+            }
+        }
+
+        false
     }
 }
 

@@ -23,12 +23,15 @@ use core::codec::{write_footer, write_index_header, Codec, TermIterator};
 use core::codec::{PostingIterator, PostingIteratorFlags};
 use core::doc::IndexOptions;
 use core::index::writer::INDEX_MAX_POSITION;
-use core::search::{DocIterator, NO_MORE_DOCS};
+use core::search::{DocIterator, Payload, NO_MORE_DOCS};
 use core::store::directory::Directory;
 use core::store::io::{DataOutput, IndexOutput};
 use core::util::packed::{SIMD128Packer, SIMDPacker, COMPACT};
 use core::util::{BitSet, DocId, FixedBitSet};
-use error::{ErrorKind, Result};
+use error::{
+    ErrorKind::{CorruptIndex, IllegalState},
+    Result,
+};
 
 pub struct EfWriterMeta {
     pub ef_base_doc: DocId,
@@ -320,7 +323,10 @@ impl<O: IndexOutput> Lucene50PostingsWriter<O> {
         let doc_delta = doc_id - self.last_doc_id;
 
         if doc_id < 0 || (self.doc_count > 0 && doc_delta <= 0) {
-            bail!(ErrorKind::CorruptIndex("docs out of order".into()));
+            bail!(CorruptIndex(format!(
+                "docs out of order doc_id={} last_doc_id={} doc_count={}",
+                doc_id, self.last_doc_id, self.doc_count
+            )));
         }
 
         self.doc_delta_buffer[self.doc_buffer_upto] = doc_delta;
@@ -368,13 +374,19 @@ impl<O: IndexOutput> Lucene50PostingsWriter<O> {
         end_offset: i32,
     ) -> Result<()> {
         if position > INDEX_MAX_POSITION {
-            bail!(ErrorKind::CorruptIndex(
+            bail!(CorruptIndex(
                 "position is too large (> INDEX_MAX_POSITION)".into()
             ));
         }
         if position < 0 {
-            bail!(ErrorKind::CorruptIndex("position < 0".into()));
+            bail!(CorruptIndex("position < 0".into()));
         }
+
+        let pos_out = if let Some(pos_out) = self.pos_out.as_mut() {
+            pos_out
+        } else {
+            bail!(IllegalState("pos_out is None".into()));
+        };
 
         self.pos_delta_buffer[self.pos_buffer_upto] = position - self.last_position as i32;
         if self.write_payloads {
@@ -408,43 +420,50 @@ impl<O: IndexOutput> Lucene50PostingsWriter<O> {
             self.for_util.write_block(
                 &self.pos_delta_buffer,
                 &mut self.encoded,
-                self.pos_out.as_mut().unwrap(),
+                pos_out,
                 None,
                 self.use_simd,
             )?;
 
             if self.write_payloads {
+                let pay_out = if let Some(pay_out) = self.pay_out.as_mut() {
+                    pay_out
+                } else {
+                    bail!(IllegalState("pay_out is None".into()));
+                };
+
                 self.for_util.write_block(
                     &self.payload_length_buffer,
                     &mut self.encoded,
-                    self.pay_out.as_mut().unwrap(),
+                    pay_out,
                     None,
                     self.use_simd,
                 )?;
-                self.pay_out
-                    .as_mut()
-                    .unwrap()
-                    .write_vint(self.payload_byte_upto as i32)?;
-                self.pay_out.as_mut().unwrap().write_bytes(
-                    &self.payload_bytes,
-                    0,
-                    self.payload_byte_upto,
-                )?;
+
+                pay_out.write_vint(self.payload_byte_upto as i32)?;
+                pay_out.write_bytes(&self.payload_bytes, 0, self.payload_byte_upto)?;
+
                 self.payload_byte_upto = 0;
             }
 
             if self.write_offsets {
+                let pay_out = if let Some(pay_out) = self.pay_out.as_mut() {
+                    pay_out
+                } else {
+                    bail!(IllegalState("pay_out is None".into()));
+                };
+
                 self.for_util.write_block(
                     &self.offset_start_delta_buffer,
                     &mut self.encoded,
-                    self.pay_out.as_mut().unwrap(),
+                    pay_out,
                     None,
                     self.use_simd,
                 )?;
                 self.for_util.write_block(
                     &self.offset_length_buffer,
                     &mut self.encoded,
-                    self.pay_out.as_mut().unwrap(),
+                    pay_out,
                     None,
                     self.use_simd,
                 )?;
@@ -502,16 +521,20 @@ impl<O: IndexOutput> Lucene50PostingsWriter<O> {
             }
             -1
         };
-
         let mut last_pos_block_offset = -1;
         if self.write_positions {
+            let pos_out = if let Some(pos_out) = self.pos_out.as_mut() {
+                pos_out
+            } else {
+                bail!(IllegalState("pos_out is None".into()));
+            };
+
             // totalTermFreq is just total number of positions(or payloads, or offsets)
             // associated with current term.
             debug_assert!(state.total_term_freq != -1);
             if state.total_term_freq > BLOCK_SIZE as i64 {
                 // record file offset for last pos in last block
-                last_pos_block_offset =
-                    self.pos_out.as_ref().unwrap().file_pointer() - self.pos_start_fp;
+                last_pos_block_offset = pos_out.file_pointer() - self.pos_start_fp;
             }
 
             if self.pos_buffer_upto > 0 {
@@ -530,17 +553,14 @@ impl<O: IndexOutput> Lucene50PostingsWriter<O> {
                         let payload_length = self.payload_length_buffer[i];
                         if payload_length != last_payload_length {
                             last_payload_length = payload_length;
-                            self.pos_out
-                                .as_mut()
-                                .unwrap()
-                                .write_vint(pos_delta << 1 | 1)?;
-                            self.pos_out.as_mut().unwrap().write_vint(payload_length)?;
+                            pos_out.write_vint(pos_delta << 1 | 1)?;
+                            pos_out.write_vint(payload_length)?;
                         } else {
-                            self.pos_out.as_mut().unwrap().write_vint(pos_delta << 1)?;
+                            pos_out.write_vint(pos_delta << 1)?;
                         }
 
                         if payload_length != 0 {
-                            self.pos_out.as_mut().unwrap().write_bytes(
+                            pos_out.write_bytes(
                                 &self.payload_bytes,
                                 payload_bytes_read_upto,
                                 payload_length as usize,
@@ -548,17 +568,17 @@ impl<O: IndexOutput> Lucene50PostingsWriter<O> {
                             payload_bytes_read_upto += payload_length as usize;
                         }
                     } else {
-                        self.pos_out.as_mut().unwrap().write_vint(pos_delta)?;
+                        pos_out.write_vint(pos_delta)?;
                     }
 
                     if self.write_offsets {
                         let delta = self.offset_start_delta_buffer[i];
                         let length = self.offset_length_buffer[i];
                         if length == last_offset_length {
-                            self.pos_out.as_mut().unwrap().write_vint(delta << 1)?;
+                            pos_out.write_vint(delta << 1)?;
                         } else {
-                            self.pos_out.as_mut().unwrap().write_vint(delta << 1 | 1)?;
-                            self.pos_out.as_mut().unwrap().write_vint(length)?;
+                            pos_out.write_vint(delta << 1 | 1)?;
+                            pos_out.write_vint(length)?;
                             last_offset_length = length;
                         }
                     }
@@ -631,14 +651,14 @@ impl<O: IndexOutput> PostingsWriterBase for Lucene50PostingsWriter<O> {
         let mut doc_freq = 0;
         let mut total_term_freq = 0i32;
         loop {
-            let doc_id = postings_enum.next()?;
+            let doc_id = postings_enum.next();
             if doc_id == NO_MORE_DOCS {
                 break;
             }
             doc_freq += 1;
             docs_seen.set(doc_id as usize);
             let freq = if self.write_freqs {
-                let f = postings_enum.freq()?.min(term_freq_limit);
+                let f = postings_enum.freq().min(term_freq_limit);
                 total_term_freq += f;
                 f
             } else {
@@ -648,14 +668,14 @@ impl<O: IndexOutput> PostingsWriterBase for Lucene50PostingsWriter<O> {
 
             if self.write_positions {
                 for _ in 0..freq {
-                    let pos = postings_enum.next_position()?;
+                    let pos = postings_enum.next_position();
                     let payload = if self.write_payloads {
-                        postings_enum.payload()?
+                        postings_enum.payload()
                     } else {
-                        Vec::with_capacity(0)
+                        Payload::new()
                     };
                     let (start_offset, end_offset) = if self.write_offsets {
-                        (postings_enum.start_offset()?, postings_enum.end_offset()?)
+                        (postings_enum.start_offset(), postings_enum.end_offset())
                     } else {
                         (-1, -1)
                     };

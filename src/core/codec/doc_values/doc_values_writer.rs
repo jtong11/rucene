@@ -958,14 +958,18 @@ impl DocValuesWriter for SortedDocValuesWriter {
             let idx = self.hash.ids[ord] as usize;
             ord_map[idx] = ord as i32;
         }
+        self.final_ord_map = ord_map;
         self.final_ords = Some(self.pending.build());
         let mut value_iter = self.final_ords.as_ref().unwrap().iterator();
         let doc_id_iter = BitSetIterator::new(&self.docs_with_field);
         for doc in doc_id_iter {
-            let i = value_iter.next().unwrap() as usize;
-            data[doc as usize] = self.final_ord_map[i];
+            if let Some(i) = value_iter.next() {
+                data[doc as usize] = self.final_ord_map[i as usize];
+            } else {
+                bail!(IllegalState("value_iter.next is none".into()));
+            }
         }
-        self.final_ord_map = ord_map;
+        // self.final_ord_map = ord_map;
 
         let cmp_fn: fn(v1: &i32, v2: &i32) -> Ordering = if sort_field.is_reverse() {
             |d1: &i32, d2: &i32| d2.cmp(d1)
@@ -1047,13 +1051,13 @@ impl<'a> Iterator for SortedOrdsIterator<'a> {
         if self.doc_upto >= self.max_doc {
             None
         } else {
-            self.doc_upto += 1;
             let ord = if self.docs_with_field.get(self.doc_upto as usize).unwrap() {
                 let i = self.iter.next().unwrap();
                 self.ord_map[i as usize]
             } else {
                 -1
             };
+            self.doc_upto += 1;
             Some(Ok(Numeric::Int(ord)))
         }
     }
@@ -1666,18 +1670,20 @@ impl Container {
         doc_values_type: DocValuesType,
     ) -> Result<&dyn DocValuesFieldUpdates> {
         match doc_values_type {
-            DocValuesType::Numeric => Ok(self
-                .numeric_dv_updates
-                .get(field)
-                .as_ref()
-                .unwrap()
-                .as_base()),
-            DocValuesType::Binary => Ok(self
-                .binary_dv_updates
-                .get(field)
-                .as_ref()
-                .unwrap()
-                .as_base()),
+            DocValuesType::Numeric => {
+                if let Some(x) = self.numeric_dv_updates.get(field).as_ref() {
+                    Ok(x.as_base())
+                } else {
+                    bail!(IllegalState(format!("field {} is not exist", field)))
+                }
+            }
+            DocValuesType::Binary => {
+                if let Some(x) = self.binary_dv_updates.get(field).as_ref() {
+                    Ok(x.as_base())
+                } else {
+                    bail!(IllegalState(format!("field {} is not exist", field)))
+                }
+            }
             _ => bail!(IllegalArgument(format!(
                 "unsupported type: {:?}",
                 doc_values_type
@@ -1698,24 +1704,22 @@ impl Container {
                 let numeric_updates = NumericDocValuesFieldUpdates::new(field, max_doc);
                 self.numeric_dv_updates
                     .insert(field.to_string(), numeric_updates);
-                Ok(self
-                    .numeric_dv_updates
-                    .get(field)
-                    .as_ref()
-                    .unwrap()
-                    .as_base())
+                if let Some(x) = self.numeric_dv_updates.get(field).as_ref() {
+                    Ok(x.as_base())
+                } else {
+                    bail!(IllegalState(format!("field {} is not exist", field)))
+                }
             }
             DocValuesType::Binary => {
                 debug_assert!(self.binary_dv_updates.get(field).is_none());
                 let binary_updates = BinaryDocValuesFieldUpdates::new(field, max_doc);
                 self.binary_dv_updates
                     .insert(field.to_string(), binary_updates);
-                Ok(self
-                    .binary_dv_updates
-                    .get(field)
-                    .as_ref()
-                    .unwrap()
-                    .as_base())
+                if let Some(x) = self.binary_dv_updates.get(field).as_ref() {
+                    Ok(x.as_base())
+                } else {
+                    bail!(IllegalState(format!("field {} is not exist", field)))
+                }
             }
             _ => bail!(IllegalArgument(format!(
                 "unsupported type: {:?}",
@@ -1912,18 +1916,19 @@ impl DocValuesFieldUpdates for NumericDocValuesFieldUpdates {
         debug_assert!(
             value.doc_values_type == DocValuesType::Numeric && value.numeric_value.is_some()
         );
-        let val = value.numeric_value.as_ref().unwrap();
+        if let Some(val) = value.numeric_value.as_ref() {
+            // grow the structures to have room for more elements
+            if self.docs.size() == self.size {
+                self.docs = self.docs.grow_by_size(self.size + 1);
+                self.values = self.values.grow_by_size(self.size + 1);
+            }
 
-        // grow the structures to have room for more elements
-        if self.docs.size() == self.size {
-            self.docs = self.docs.grow_by_size(self.size + 1);
-            self.values = self.values.grow_by_size(self.size + 1);
+            self.docs.set(self.size, doc as i64);
+            self.values.set(self.size, val.long_value());
+            self.size += 1;
+        } else {
+            info!("value.numeric_value is none");
         }
-
-        self.docs.set(self.size, doc as i64);
-        self.values.set(self.size, val.long_value());
-        self.size += 1;
-
         Ok(())
     }
 
@@ -1974,6 +1979,7 @@ impl DocValuesFieldUpdates for NumericDocValuesFieldUpdates {
     }
 }
 
+#[allow(dead_code)]
 struct BinaryDocValuesFieldUpdatesIterator {
     updates: *mut BinaryDocValuesFieldUpdates,
     // long so we don't overflow if size == Integer.MAX_VALUE
@@ -2151,21 +2157,22 @@ impl DocValuesFieldUpdates for BinaryDocValuesFieldUpdates {
         debug_assert!(
             value.doc_values_type == DocValuesType::Binary && value.binary_value.is_some()
         );
-        let val = value.binary_value.as_ref().unwrap();
+        if let Some(val) = value.binary_value.as_ref() {
+            // grow the structures to have room for more elements
+            if self.docs.size() == self.size {
+                self.docs = self.docs.grow_by_size(self.size + 1);
+                self.offsets = self.offsets.grow_by_size(self.size + 1);
+                self.lengths = self.lengths.grow_by_size(self.size + 1);
+            }
 
-        // grow the structures to have room for more elements
-        if self.docs.size() == self.size {
-            self.docs = self.docs.grow_by_size(self.size + 1);
-            self.offsets = self.offsets.grow_by_size(self.size + 1);
-            self.lengths = self.lengths.grow_by_size(self.size + 1);
+            self.docs.set(self.size, doc as i64);
+            self.offsets.set(self.size, self.values.len() as i64);
+            self.lengths.set(self.size, val.len() as i64);
+            self.values.extend_from_slice(val.bytes());
+            self.size += 1;
+        } else {
+            info!("value.binary_value is none");
         }
-
-        self.docs.set(self.size, doc as i64);
-        self.offsets.set(self.size, self.values.len() as i64);
-        self.lengths.set(self.size, val.len() as i64);
-        self.values.extend_from_slice(val.bytes());
-        self.size += 1;
-
         Ok(())
     }
 

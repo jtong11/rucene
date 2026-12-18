@@ -14,9 +14,10 @@
 use core::search::collector::Collector;
 use core::search::scorer::Scorer;
 use core::search::NO_MORE_DOCS;
-use core::util::Bits;
 use core::util::DocId;
+use core::util::{Bits, FixedBitSet};
 use error::Result;
+use std::sync::Arc;
 
 /// used to score a range of documents at once.
 /// Only queries that have a more optimized means of scoring
@@ -34,6 +35,42 @@ impl<'a, S: Scorer + ?Sized + 'a> BulkScorer<'a, S> {
 
     pub fn scorer(&self) -> &S {
         self.scorer
+    }
+
+    pub fn score_fixed<T: Collector>(
+        &mut self,
+        collector: &mut T,
+        accept_docs: Option<Arc<FixedBitSet>>,
+        min: DocId,
+        max: DocId,
+    ) -> Result<DocId> {
+        let min = if min < 0 { 0 } else { min };
+        let max = if max < min { NO_MORE_DOCS } else { max };
+
+        let mut current_doc = self.scorer.doc_id();
+        if current_doc < min {
+            current_doc = self.scorer.advance(min);
+        }
+
+        if let Some(bits) = accept_docs {
+            while current_doc < max {
+                if bits.get(current_doc as usize)? {
+                    if collector.collect_terminate(current_doc, self.scorer) {
+                        break;
+                    }
+                }
+                current_doc = self.scorer.next();
+            }
+        } else {
+            while current_doc < max {
+                if collector.collect_terminate(current_doc, self.scorer) {
+                    break;
+                }
+                current_doc = self.scorer.next();
+            }
+        }
+
+        Ok(current_doc)
     }
 
     /// Collects matching documents in a range and return an estimation of the
@@ -60,15 +97,11 @@ impl<'a, S: Scorer + ?Sized + 'a> BulkScorer<'a, S> {
         accept_docs: Option<&B>,
         min: DocId,
         max: DocId,
-        next_limit: usize,
     ) -> Result<DocId> {
-        let current_doc = if min == 0 && max == NO_MORE_DOCS {
-            self.scorer.approximate_next()?
-        } else {
-            self.scorer.approximate_advance(min)?
-        };
+        let min = if min < 0 { 0 } else { min };
+        let max = if max < min { NO_MORE_DOCS } else { max };
 
-        self.score_range(collector, accept_docs, current_doc, max, next_limit)
+        self.score_range(collector, accept_docs, min, max)
     }
 
     fn score_range<T: Collector, B: Bits + ?Sized>(
@@ -77,12 +110,11 @@ impl<'a, S: Scorer + ?Sized + 'a> BulkScorer<'a, S> {
         accept_docs: Option<&B>,
         min: DocId,
         max: DocId,
-        next_limit: usize,
     ) -> Result<DocId> {
         if let Some(bits) = accept_docs {
-            self.score_range_in_docs_set(collector, bits, min, max, next_limit)
+            self.score_range_in_docs_set(collector, bits, min, max)
         } else {
-            self.score_range_all(collector, min, max, next_limit)
+            self.score_range_all(collector, min, max)
         }
     }
 
@@ -92,32 +124,22 @@ impl<'a, S: Scorer + ?Sized + 'a> BulkScorer<'a, S> {
         accept_docs: &B,
         min: DocId,
         max: DocId,
-        next_limit: usize,
     ) -> Result<DocId> {
-        let mut current_doc = min;
-        if self.scorer.support_two_phase() {
-            let mut next = 0;
-            let mut collect = 0;
+        let mut current_doc = self.scorer.doc_id();
 
-            while current_doc < max {
-                if accept_docs.get(current_doc as usize)? && self.scorer.matches()? {
-                    collector.collect(current_doc, self.scorer)?;
-                    collect += 1;
-                }
-                current_doc = self.scorer.approximate_next()?;
-                next += 1;
-                if collect == 0 && next > next_limit {
+        if current_doc < min {
+            current_doc = self.scorer.advance(min);
+        }
+
+        while current_doc < max {
+            if accept_docs.get(current_doc as usize)? {
+                if collector.collect_terminate(current_doc, self.scorer) {
                     break;
                 }
             }
-        } else {
-            while current_doc < max {
-                if accept_docs.get(current_doc as usize)? {
-                    collector.collect(current_doc, self.scorer)?;
-                }
-                current_doc = self.scorer.next()?;
-            }
+            current_doc = self.scorer.next();
         }
+
         Ok(current_doc)
     }
 
@@ -126,30 +148,20 @@ impl<'a, S: Scorer + ?Sized + 'a> BulkScorer<'a, S> {
         collector: &mut T,
         min: DocId,
         max: DocId,
-        next_limit: usize,
     ) -> Result<DocId> {
-        let mut current_doc = min;
-        if self.scorer.support_two_phase() {
-            let mut next = 0;
-            let mut collect = 0;
+        let mut current_doc = self.scorer.doc_id();
 
-            while current_doc < max {
-                if self.scorer.matches()? {
-                    collector.collect(current_doc, self.scorer)?;
-                    collect += 1;
-                }
-                current_doc = self.scorer.approximate_next()?;
-                next += 1;
-                if collect == 0 && next > next_limit {
-                    break;
-                }
-            }
-        } else {
-            while current_doc < max {
-                collector.collect(current_doc, self.scorer)?;
-                current_doc = self.scorer.next()?;
-            }
+        if current_doc < min {
+            current_doc = self.scorer.advance(min);
         }
+
+        while current_doc < max {
+            if collector.collect_terminate(current_doc, self.scorer) {
+                break;
+            }
+            current_doc = self.scorer.next();
+        }
+
         Ok(current_doc)
     }
 }
@@ -179,13 +191,7 @@ mod tests {
                 .set_next_reader(&leaf_reader_context[0])
                 .unwrap();
             bulk_scorer
-                .score(
-                    &mut top_collector,
-                    Some(&bits),
-                    0,
-                    NO_MORE_DOCS,
-                    NO_MORE_DOCS as usize,
-                )
+                .score(&mut top_collector, Some(&bits), 0, NO_MORE_DOCS)
                 .unwrap();
         }
 

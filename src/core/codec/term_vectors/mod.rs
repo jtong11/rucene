@@ -23,7 +23,7 @@ mod term_vector_consumer;
 
 pub use self::term_vector_consumer::*;
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 use std::any::Any;
 use std::mem;
 use std::sync::Arc;
@@ -243,12 +243,20 @@ pub trait TermVectorsWriter {
             let mut field_count = 0;
             for field_name in vectors.fields() {
                 field_count += 1;
-                let field_info = merge_state
-                    .merge_field_infos
-                    .as_ref()
-                    .unwrap()
-                    .field_info_by_name(&field_name)
-                    .unwrap();
+                let field_info = match merge_state.merge_field_infos.as_ref() {
+                    Some(merge_field_infos) => {
+                        match merge_field_infos.field_info_by_name(&field_name) {
+                            Some(field_info) => field_info,
+                            _ => bail!(IllegalState(format!(
+                                "field is none, file_name={}",
+                                &field_name
+                            ))),
+                        }
+                    }
+                    _ => bail!(IllegalState(
+                        "merge_state.merge_field_infos is none!".into()
+                    )),
+                };
                 debug_assert!(last_field_name.is_empty() || field_name > last_field_name);
                 last_field_name = field_name;
                 let terms_opt = vectors.terms(&last_field_name)?;
@@ -289,15 +297,15 @@ pub trait TermVectorsWriter {
                     if has_positions || has_offsets {
                         let mut docs_and_positions_iter =
                             terms_iter.postings_with_flags(PostingIteratorFlags::ALL)?;
-                        let doc_id = docs_and_positions_iter.next()?;
+                        let doc_id = docs_and_positions_iter.next();
                         debug_assert_ne!(doc_id, NO_MORE_DOCS);
-                        debug_assert_eq!(docs_and_positions_iter.freq()? as i64, freq);
+                        debug_assert_eq!(docs_and_positions_iter.freq() as i64, freq);
 
                         for _ in 0..freq {
-                            let pos = docs_and_positions_iter.next_position()?;
-                            let start_offset = docs_and_positions_iter.start_offset()?;
-                            let end_offset = docs_and_positions_iter.end_offset()?;
-                            let payload = docs_and_positions_iter.payload()?;
+                            let pos = docs_and_positions_iter.next_position();
+                            let start_offset = docs_and_positions_iter.start_offset();
+                            let end_offset = docs_and_positions_iter.end_offset();
+                            let payload = docs_and_positions_iter.payload();
 
                             debug_assert!(!has_positions || pos >= 0);
                             self.add_position(pos, start_offset, end_offset, &payload)?;
@@ -345,10 +353,15 @@ pub fn merge_term_vectors<D: Directory, C: Codec, T: TermVectorsWriter>(
         writer.add_all_doc_vectors(vectors.as_ref(), merge_state)?;
         doc_count += 1;
     }
-    writer.finish(
-        merge_state.merge_field_infos.as_ref().unwrap().as_ref(),
-        doc_count as usize,
-    )?;
+
+    if let Some(merge_field_infos) = merge_state.merge_field_infos.as_ref() {
+        writer.finish(merge_field_infos.as_ref(), doc_count as usize)?;
+    } else {
+        bail!(IllegalState(
+            "merge_state.merge_field_infos is none!".into()
+        ));
+    }
+
     Ok(doc_count)
 }
 
@@ -372,12 +385,12 @@ impl<T: TermVectorsReader> TermVectorsMergeSub<T> {
 }
 
 impl<T: TermVectorsReader> DocIdMergerSub for TermVectorsMergeSub<T> {
-    fn next_doc(&mut self) -> Result<i32> {
+    fn next_doc(&mut self) -> DocId {
         self.doc_id += 1;
         if self.doc_id == self.max_doc {
-            Ok(NO_MORE_DOCS)
+            NO_MORE_DOCS
         } else {
-            Ok(self.doc_id)
+            self.doc_id
         }
     }
 

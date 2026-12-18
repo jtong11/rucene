@@ -182,11 +182,17 @@ impl Directory for MmapDirectory {
     fn open_input(&self, name: &str, _ctx: &IOContext) -> Result<Box<dyn IndexInput>> {
         let full_path = self.directory.resolve(name);
         let mut mmap_cache = self.mmap_cache.lock()?;
-        let boxed = mmap_cache
+        let boxed = match mmap_cache
             .get_mmap(&full_path)?
             .map(ReadOnlySource::from)
             .map(MmapIndexInput::from)
-            .unwrap();
+        {
+            Some(boxed) => boxed,
+            None => {
+                info!("path={:?} mmap failed.", full_path);
+                unimplemented!()
+            }
+        };
         Ok(Box::new(boxed))
     }
 

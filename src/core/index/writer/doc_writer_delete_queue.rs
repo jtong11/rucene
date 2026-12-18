@@ -64,7 +64,7 @@ pub struct DocumentsWriterDeleteQueue<C: Codec> {
     // into the buffered updates stream before the newly flushed segment(s).
     global_data: Mutex<GlobalData<C>>,
     pub generation: u64,
-    next_seq_no: AtomicU64,
+    pub next_seq_no: AtomicU64,
     pub max_seq_no: Cell<u64>,
 }
 
@@ -360,10 +360,10 @@ impl<C: Codec> Drop for DeleteListNode<C> {
                 if Arc::strong_count(&(*next)) <= 1 {
                     Arc::get_mut(&mut *next).unwrap().next = AtomicPtr::default();
 
-                    Box::from_raw(next);
+                    drop(Box::from_raw(next));
                     next = next2;
                 } else {
-                    Box::from_raw(next);
+                    drop(Box::from_raw(next));
                     break;
                 }
             }

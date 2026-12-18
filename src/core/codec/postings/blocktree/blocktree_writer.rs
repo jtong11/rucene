@@ -30,7 +30,10 @@ use core::util::fst::{InputType, FST};
 use core::util::DocId;
 use core::util::{to_ints_ref, IntsRefBuilder};
 use core::util::{FixedBitSet, ImmutableBitSet};
-use error::{ErrorKind, Result};
+use error::{
+    ErrorKind::{IllegalArgument, IllegalState},
+    Result,
+};
 
 use std::cmp::min;
 use std::mem;
@@ -204,20 +207,20 @@ impl<T: PostingsWriterBase, O: IndexOutput> BlockTreeTermsWriter<T, O> {
 
     fn validate_settings(min_items_in_block: usize, max_items_in_block: usize) -> Result<()> {
         if min_items_in_block <= 1 {
-            bail!(ErrorKind::IllegalArgument(format!(
+            bail!(IllegalArgument(format!(
                 "min_items_in_block must be >= 2; got {}",
                 min_items_in_block
             )));
         }
 
         if min_items_in_block > max_items_in_block {
-            bail!(ErrorKind::IllegalArgument(format!(
+            bail!(IllegalArgument(format!(
                 "min_items_in_block '{}' >= max_items_in_block '{}'",
                 min_items_in_block, max_items_in_block
             )));
         }
         if 2 * (min_items_in_block - 1) > max_items_in_block {
-            bail!(ErrorKind::IllegalArgument(format!(
+            bail!(IllegalArgument(format!(
                 "2 * (min_items_in_block '{}' - 1) >= max_items_in_block '{}'",
                 min_items_in_block, max_items_in_block
             )));
@@ -278,19 +281,23 @@ impl<T: PostingsWriterBase, O: IndexOutput> FieldsConsumer for BlockTreeTermsWri
             debug_assert!(last_field < field);
 
             if let Some(terms) = fields.terms(&field)? {
-                let mut terms_iter = terms.iterator()?;
-                let field_info = self.field_infos.field_info_by_name(&field).unwrap().clone();
-                let mut terms_writer = TermsWriter::new(field_info, self);
+                if let Some(field_infos) = self.field_infos.field_info_by_name(&field) {
+                    let mut terms_iter = terms.iterator()?;
+                    let field_info = field_infos.clone();
+                    let mut terms_writer = TermsWriter::new(field_info, self);
 
-                while let Some(term) = terms_iter.next()? {
-                    terms_writer.write(
-                        &term,
-                        &mut terms_iter,
-                        DEFAULT_SEGMENT_DOC_FREQ,
-                        DEFAULT_DOC_TERM_FREQ,
-                    )?;
+                    while let Some(term) = terms_iter.next()? {
+                        terms_writer.write(
+                            &term,
+                            &mut terms_iter,
+                            DEFAULT_SEGMENT_DOC_FREQ,
+                            DEFAULT_DOC_TERM_FREQ,
+                        )?;
+                    }
+                    terms_writer.finish()?;
                 }
-                terms_writer.finish()?;
+            } else {
+                bail!(IllegalState(format!("terms is none, field = {}", field)));
             }
             last_field = field;
         }
@@ -654,7 +661,11 @@ impl<'a, T: PostingsWriterBase, O: IndexOutput> TermsWriter<'a, T, O> {
 
                         self.suffix_writer.write_vlong(start_fp - block.fp)?;
                         debug_assert!(block.index.is_some());
-                        sub_indices.push(block.index.unwrap());
+                        if let Some(index) = block.index {
+                            sub_indices.push(index);
+                        } else {
+                            bail!(IllegalState("block.index is none".into()));
+                        }
                     }
                 }
             }
@@ -802,16 +813,16 @@ impl<'a, T: PostingsWriterBase, O: IndexOutput> TermsWriter<'a, T, O> {
             };
             debug_assert_eq!(root.prefix.len(), 0);
             debug_assert!(root.index.as_ref().unwrap().empty_output.is_some());
-
-            let empty_bytes = root
-                .index
-                .as_ref()
-                .unwrap()
-                .empty_output
-                .as_ref()
-                .unwrap()
-                .inner()
-                .to_vec();
+            let empty_bytes = match root.index.as_ref() {
+                Some(index) => {
+                    if let Some(empty_output) = index.empty_output.as_ref() {
+                        empty_output.inner().to_vec()
+                    } else {
+                        bail!(IllegalState("empty_output is none".into()))
+                    }
+                }
+                _ => bail!(IllegalState("root.index is none".into())),
+            };
 
             // write fst to index
             let start_fp = self.block_tree_writer.index_out.file_pointer();
@@ -822,9 +833,15 @@ impl<'a, T: PostingsWriterBase, O: IndexOutput> TermsWriter<'a, T, O> {
                 .save(&mut self.block_tree_writer.index_out)?;
 
             debug_assert!(self.first_pending_term.is_some());
-            let min_term = self.first_pending_term.take().unwrap();
+            let min_term = match self.first_pending_term.take() {
+                Some(min_term) => min_term,
+                _ => bail!(IllegalState("min_term is none!".into())),
+            };
             debug_assert!(self.last_pending_term.is_some());
-            let max_term = self.last_pending_term.take().unwrap();
+            let max_term = match self.last_pending_term.take() {
+                Some(max_term) => max_term,
+                _ => bail!(IllegalState("max_term is none!".into())),
+            };
 
             let meta = FieldMetaData {
                 field_info: self.field_info.clone(),

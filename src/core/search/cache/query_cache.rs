@@ -23,9 +23,7 @@ use core::search::cache::{LRUCache, QueryCachingPolicy};
 use core::search::collector::Collector;
 use core::search::scorer::{BulkScorer, ConstantScoreScorer};
 use core::search::Explanation;
-use core::search::{
-    query::Weight, scorer::two_phase_next, scorer::Scorer, DocIdSet, DocIterator, NO_MORE_DOCS,
-};
+use core::search::{query::Weight, scorer::Scorer, DocIdSet, DocIterator, NO_MORE_DOCS};
 use core::util::external::Deferred;
 use core::util::UnsignedShift;
 use core::util::{
@@ -333,13 +331,7 @@ impl<C: Codec> CachingWrapperWeight<C> {
         };
 
         let bits: Option<FixedBitSet> = None;
-        scorer.score(
-            &mut leaf_collector,
-            bits.as_ref(),
-            0,
-            NO_MORE_DOCS,
-            NO_MORE_DOCS as usize,
-        )?;
+        scorer.score(&mut leaf_collector, bits.as_ref(), 0, NO_MORE_DOCS)?;
 
         Ok(BitDocIdSet::new(
             Arc::new(leaf_collector.bit_set),
@@ -360,13 +352,7 @@ impl<C: Codec> CachingWrapperWeight<C> {
         };
 
         let bits: Option<FixedBitSet> = None;
-        scorer.score(
-            &mut leaf_collector,
-            bits.as_ref(),
-            0,
-            NO_MORE_DOCS,
-            NO_MORE_DOCS as usize,
-        )?;
+        scorer.score(&mut leaf_collector, bits.as_ref(), 0, NO_MORE_DOCS)?;
 
         Ok(leaf_collector.doc_id_set.build())
     }
@@ -417,7 +403,11 @@ impl<C: Codec> Weight<C> for CachingWrapperWeight<C> {
         &self,
         leaf_reader: &LeafReaderContext<'_, C>,
     ) -> Result<Option<Box<dyn Scorer>>> {
-        if !self.used.compare_and_swap(false, true, Ordering::AcqRel) {
+        if !self
+            .used
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .unwrap_or(false)
+        {
             self.policy.on_use(self)
         }
 
@@ -433,7 +423,7 @@ impl<C: Codec> Weight<C> for CachingWrapperWeight<C> {
                 Ok(mut cache_data) => {
                     if let Some(disi) = cache_data.get(&self.query_key, leaf_reader)? {
                         let cost = disi.cost();
-                        return Ok(Some(Box::new(ConstantScoreScorer::new(0.0f32, disi, cost))));
+                        return Ok(Some(Box::new(ConstantScoreScorer::new(0.0f64, disi, cost))));
                     }
                 }
                 _ => {
@@ -446,7 +436,7 @@ impl<C: Codec> Weight<C> for CachingWrapperWeight<C> {
             match self.cache(leaf_reader, &self.query_key)? {
                 Some(disi) => {
                     let cost = disi.cost();
-                    Ok(Some(Box::new(ConstantScoreScorer::new(0.0f32, disi, cost))))
+                    Ok(Some(Box::new(ConstantScoreScorer::new(0.0f64, disi, cost))))
                 }
                 None => Ok(None),
             }
@@ -467,11 +457,11 @@ impl<C: Codec> Weight<C> for CachingWrapperWeight<C> {
         self.weight.query_type()
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.weight.normalize(norm, boost)
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.weight.value_for_normalization()
     }
 
@@ -481,11 +471,7 @@ impl<C: Codec> Weight<C> for CachingWrapperWeight<C> {
 
     fn explain(&self, reader: &LeafReaderContext<'_, C>, doc: DocId) -> Result<Explanation> {
         let exists = if let Some(mut iterator) = self.weight.create_scorer(reader)? {
-            if iterator.support_two_phase() {
-                two_phase_next(iterator.as_mut())? == doc && iterator.matches()?
-            } else {
-                iterator.advance(doc)? == doc
-            }
+            iterator.advance(doc) == doc
         } else {
             false
         };
@@ -493,17 +479,17 @@ impl<C: Codec> Weight<C> for CachingWrapperWeight<C> {
         if exists {
             Ok(Explanation::new(
                 true,
-                1.0f32,
+                1.0f64,
                 format!("{}, product of:", self.weight),
                 vec![
-                    Explanation::new(true, 1.0f32, "boost".to_string(), vec![]),
-                    Explanation::new(true, 1.0f32, "queryNorm".to_string(), vec![]),
+                    Explanation::new(true, 1.0f64, "boost".to_string(), vec![]),
+                    Explanation::new(true, 1.0f64, "queryNorm".to_string(), vec![]),
                 ],
             ))
         } else {
             Ok(Explanation::new(
                 false,
-                0.0f32,
+                0.0f64,
                 format!("{} doesn't match id {}", self.weight, doc),
                 vec![],
             ))
@@ -527,11 +513,9 @@ impl Collector for BitSetLeafCollector {
         false
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, _scorer: &mut S) -> Result<()> {
+    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, _scorer: &mut S) {
         self.cost += 1;
         self.bit_set.set(doc as usize);
-
-        Ok(())
     }
 }
 
@@ -544,8 +528,8 @@ impl Collector for DocIdSetLeafCollector {
         false
     }
 
-    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, _scorer: &mut S) -> Result<()> {
-        self.doc_id_set.add_doc(doc)
+    fn collect<S: Scorer + ?Sized>(&mut self, doc: DocId, _scorer: &mut S) {
+        let _ = self.doc_id_set.add_doc(doc);
     }
 }
 
@@ -773,24 +757,25 @@ impl RoaringDocIterator {
         }
     }
 
-    fn first_doc_from_next_block(&mut self) -> Result<DocId> {
+    fn first_doc_from_next_block(&mut self) -> DocId {
         loop {
             self.block += 1;
             if self.block as usize >= self.doc_id_sets.len() {
                 self.sub = None;
                 self.doc = NO_MORE_DOCS;
 
-                return Ok(self.doc);
+                return self.doc;
             } else if self.doc_id_sets[self.block as usize].is_some() {
                 self.sub = self.doc_id_sets[self.block as usize]
                     .as_ref()
                     .unwrap()
-                    .iterator()?;
-                let sub_next = self.sub.as_mut().unwrap().next()?;
+                    .iterator()
+                    .unwrap();
+                let sub_next = self.sub.as_mut().unwrap().next();
                 debug_assert_ne!(sub_next, NO_MORE_DOCS);
 
                 self.doc = (self.block << 16) | sub_next;
-                return Ok(self.doc);
+                return self.doc;
             }
         }
     }
@@ -801,17 +786,17 @@ impl DocIterator for RoaringDocIterator {
         self.doc
     }
 
-    fn next(&mut self) -> Result<DocId> {
-        let sub_next = self.sub.as_mut().unwrap().next()?;
+    fn next(&mut self) -> DocId {
+        let sub_next = self.sub.as_mut().unwrap().next();
         if sub_next == NO_MORE_DOCS {
             return self.first_doc_from_next_block();
         }
 
         self.doc = (self.block << 16) | sub_next;
-        Ok(self.doc)
+        self.doc
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         let target_block = target.unsigned_shift(16);
 
         if target_block != self.block {
@@ -820,7 +805,7 @@ impl DocIterator for RoaringDocIterator {
                 self.sub = None;
                 self.doc = NO_MORE_DOCS;
 
-                return Ok(self.doc);
+                return self.doc;
             }
 
             if self.doc_id_sets[self.block as usize].is_none() {
@@ -830,16 +815,17 @@ impl DocIterator for RoaringDocIterator {
             self.sub = self.doc_id_sets[self.block as usize]
                 .as_ref()
                 .unwrap()
-                .iterator()?;
+                .iterator()
+                .unwrap();
         }
 
-        let sub_next = self.sub.as_mut().unwrap().advance(target & 0xFFFF)?;
+        let sub_next = self.sub.as_mut().unwrap().advance(target & 0xFFFF);
         if sub_next == NO_MORE_DOCS {
             return self.first_doc_from_next_block();
         }
 
         self.doc = (self.block << 16) | sub_next;
-        Ok(self.doc)
+        self.doc
     }
 
     fn cost(&self) -> usize {
@@ -888,21 +874,21 @@ impl DocIterator for CachedDocIdSetIterEnum {
         }
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         match self {
             CachedDocIdSetIterEnum::Bit(i) => i.next(),
             CachedDocIdSetIterEnum::Roaring(i) => i.next(),
         }
     }
 
-    fn advance(&mut self, target: i32) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         match self {
             CachedDocIdSetIterEnum::Bit(i) => i.advance(target),
             CachedDocIdSetIterEnum::Roaring(i) => i.advance(target),
         }
     }
 
-    fn slow_advance(&mut self, target: i32) -> Result<DocId> {
+    fn slow_advance(&mut self, target: DocId) -> DocId {
         match self {
             CachedDocIdSetIterEnum::Bit(i) => i.slow_advance(target),
             CachedDocIdSetIterEnum::Roaring(i) => i.slow_advance(target),
@@ -913,34 +899,6 @@ impl DocIterator for CachedDocIdSetIterEnum {
         match self {
             CachedDocIdSetIterEnum::Bit(i) => i.cost(),
             CachedDocIdSetIterEnum::Roaring(i) => i.cost(),
-        }
-    }
-
-    fn matches(&mut self) -> Result<bool> {
-        match self {
-            CachedDocIdSetIterEnum::Bit(i) => i.matches(),
-            CachedDocIdSetIterEnum::Roaring(i) => i.matches(),
-        }
-    }
-
-    fn match_cost(&self) -> f32 {
-        match self {
-            CachedDocIdSetIterEnum::Bit(i) => i.match_cost(),
-            CachedDocIdSetIterEnum::Roaring(i) => i.match_cost(),
-        }
-    }
-
-    fn approximate_next(&mut self) -> Result<DocId> {
-        match self {
-            CachedDocIdSetIterEnum::Bit(i) => i.approximate_next(),
-            CachedDocIdSetIterEnum::Roaring(i) => i.approximate_next(),
-        }
-    }
-
-    fn approximate_advance(&mut self, target: i32) -> Result<DocId> {
-        match self {
-            CachedDocIdSetIterEnum::Bit(i) => i.approximate_advance(target),
-            CachedDocIdSetIterEnum::Roaring(i) => i.approximate_advance(target),
         }
     }
 }

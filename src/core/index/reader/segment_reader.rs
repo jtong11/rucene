@@ -46,7 +46,9 @@ use core::store::directory::Directory;
 use core::store::io::{BufferedChecksumIndexInput, IndexInput};
 use core::store::IOContext;
 use core::util::external::Deferred;
-use core::util::{id2str, random_id, to_base36, BitsMut, BitsRef, DocId, MatchAllBits};
+use core::util::{
+    id2str, random_id, to_base36, BitSet, Bits, BitsMut, BitsRef, DocId, FixedBitSet, MatchAllBits,
+};
 
 /// Holds core readers that are shared (unchanged) when
 /// SegmentReader is cloned or reopened
@@ -54,6 +56,8 @@ pub struct SegmentCoreReaders<D: Directory, C: Codec> {
     _codec: Arc<C>,
     pub fields: <C::PostingFmt as PostingsFormat>::FieldsProducer,
     pub norms_producer: Option<Arc<CodecNormsProducer<C>>>,
+    // cache for sim_scorer
+    pub norms_cache: HashMap<String, Arc<Vec<u8>>>,
     pub fields_reader: Arc<CodecStoredFieldsReader<C>>,
     pub term_vectors_reader: Option<Arc<CodecTVReader<C>>>,
     pub segment: String,
@@ -106,8 +110,25 @@ impl<D: Directory, C: Codec> SegmentCoreReaders<D, C> {
             String::new(),
         );
 
+        let mut norms_cache = HashMap::new();
         let norms_producer = if core_field_infos.has_norms {
-            Some(codec.norms_format().norms_producer(&segment_read_state)?)
+            let producer = codec.norms_format().norms_producer(&segment_read_state)?;
+
+            for (f, info) in core_field_infos.by_name.iter() {
+                if !info.has_norms() {
+                    continue;
+                }
+
+                if let Ok(field_producer) = producer.norms(info.as_ref()) {
+                    let mut field_norms = Vec::with_capacity(si.max_doc() as usize);
+                    for i in 0..si.max_doc() {
+                        field_norms.push((field_producer.get(i)? & 0xFF) as u8);
+                    }
+                    norms_cache.insert(f.clone(), Arc::new(field_norms));
+                }
+            }
+
+            Some(producer)
         } else {
             None
         };
@@ -146,6 +167,7 @@ impl<D: Directory, C: Codec> SegmentCoreReaders<D, C> {
             fields,
             fields_reader: Arc::new(fields_reader),
             norms_producer: norms_producer.map(Arc::new),
+            norms_cache,
             term_vectors_reader,
             segment,
             cfs_reader,
@@ -330,42 +352,49 @@ impl SegmentDocValues {
         infos: Arc<FieldInfos>,
     ) -> Self {
         let mut dv_producers_by_field: HashMap<String, Arc<dyn DocValuesProducer>> = HashMap::new();
+        let mut default_dv_producer = None;
 
-        if let Ok(default_dv_producer) = Self::get_dv_producer(-1, si, dir.clone(), infos.clone()) {
-            let default_dv_producer: Arc<dyn DocValuesProducer> = Arc::from(default_dv_producer);
+        for (field, fi) in &infos.by_name {
+            if fi.doc_values_type == DocValuesType::Null {
+                continue;
+            }
 
-            for (field, fi) in &infos.by_name {
-                if fi.doc_values_type == DocValuesType::Null {
-                    continue;
-                }
-
-                if fi.dv_gen == -1 {
-                    // not updated field
-                    dv_producers_by_field.insert(field.clone(), default_dv_producer.clone());
-                } else {
-                    // updated field
-                    if let Ok(field_infos) = FieldInfos::new(vec![fi.as_ref().clone()]) {
-                        let field_infos = Arc::new(field_infos);
-                        if let Ok(dvp) =
-                            Self::get_dv_producer(fi.dv_gen, si, dir.clone(), field_infos)
-                        {
-                            dv_producers_by_field.insert(fi.name.clone(), Arc::from(dvp));
-                        } else {
-                            error!(
-                                "segment {} get_dv_producer for {} error.",
-                                si.info.name, fi.name
-                            );
-                        }
+            if fi.dv_gen == -1 {
+                if default_dv_producer.is_none() {
+                    if let Ok(dvp) = Self::get_dv_producer(-1, si, dir.clone(), infos.clone()) {
+                        default_dv_producer = Some(Arc::from(dvp));
                     } else {
                         error!(
-                            "segment {} new field_infos for {} error.",
+                            "segment {} get_dv_producer for {} -1 error.",
                             si.info.name, fi.name
                         );
                     }
                 }
+
+                // not updated field
+                if let Some(ref dvp) = default_dv_producer {
+                    dv_producers_by_field.insert(field.clone(), Arc::clone(dvp));
+                }
+            } else {
+                // updated field
+                if let Ok(field_infos) = FieldInfos::new(vec![fi.as_ref().clone()]) {
+                    let field_infos = Arc::new(field_infos);
+                    if let Ok(dvp) = Self::get_dv_producer(fi.dv_gen, si, dir.clone(), field_infos)
+                    {
+                        dv_producers_by_field.insert(fi.name.clone(), Arc::from(dvp));
+                    } else {
+                        error!(
+                            "segment {} get_dv_producer for {} error.",
+                            si.info.name, fi.name
+                        );
+                    }
+                } else {
+                    error!(
+                        "segment {} new field_infos for {} error.",
+                        si.info.name, fi.name
+                    );
+                }
             }
-        } else {
-            error!("segment {} get_dv_producer for -1 error.", si.info.name);
         }
 
         Self {
@@ -473,39 +502,81 @@ impl SegmentDocValues {
 
 impl DocValuesProducer for SegmentDocValues {
     fn get_numeric(&self, field_info: &FieldInfo) -> Result<Arc<dyn NumericDocValuesProvider>> {
-        let dv_producer = self.dv_producers_by_field.get(&field_info.name).unwrap();
-        dv_producer.get_numeric(field_info)
+        if let Some(dv_producer) = self.dv_producers_by_field.get(&field_info.name) {
+            dv_producer.get_numeric(field_info)
+        } else {
+            bail!(
+                "get_numeric producer for {} {:?} error.",
+                field_info.name,
+                field_info.doc_values_type
+            )
+        }
     }
 
     fn get_binary(&self, field_info: &FieldInfo) -> Result<Arc<dyn BinaryDocValuesProvider>> {
-        let dv_producer = self.dv_producers_by_field.get(&field_info.name).unwrap();
-        dv_producer.get_binary(field_info)
+        if let Some(dv_producer) = self.dv_producers_by_field.get(&field_info.name) {
+            dv_producer.get_binary(field_info)
+        } else {
+            bail!(
+                "get_binary producer for {} {:?} error.",
+                field_info.name,
+                field_info.doc_values_type
+            )
+        }
     }
 
     fn get_sorted(&self, field_info: &FieldInfo) -> Result<Arc<dyn SortedDocValuesProvider>> {
-        let dv_producer = self.dv_producers_by_field.get(&field_info.name).unwrap();
-        dv_producer.get_sorted(field_info)
+        if let Some(dv_producer) = self.dv_producers_by_field.get(&field_info.name) {
+            dv_producer.get_sorted(field_info)
+        } else {
+            bail!(
+                "get_sorted producer for {} {:?} error.",
+                field_info.name,
+                field_info.doc_values_type
+            )
+        }
     }
 
     fn get_sorted_numeric(
         &self,
         field_info: &FieldInfo,
     ) -> Result<Arc<dyn SortedNumericDocValuesProvider>> {
-        let dv_producer = self.dv_producers_by_field.get(&field_info.name).unwrap();
-        dv_producer.get_sorted_numeric(field_info)
+        if let Some(dv_producer) = self.dv_producers_by_field.get(&field_info.name) {
+            dv_producer.get_sorted_numeric(field_info)
+        } else {
+            bail!(
+                "get_sorted_numeric producer for {} {:?} error.",
+                field_info.name,
+                field_info.doc_values_type
+            )
+        }
     }
 
     fn get_sorted_set(
         &self,
         field_info: &FieldInfo,
     ) -> Result<Arc<dyn SortedSetDocValuesProvider>> {
-        let dv_producer = self.dv_producers_by_field.get(&field_info.name).unwrap();
-        dv_producer.get_sorted_set(field_info)
+        if let Some(dv_producer) = self.dv_producers_by_field.get(&field_info.name) {
+            dv_producer.get_sorted_set(field_info)
+        } else {
+            bail!(
+                "get_sorted_set producer for {} {:?} error.",
+                field_info.name,
+                field_info.doc_values_type
+            )
+        }
     }
 
     fn get_docs_with_field(&self, field_info: &FieldInfo) -> Result<Box<dyn BitsMut>> {
-        let dv_producer = self.dv_producers_by_field.get(&field_info.name).unwrap();
-        dv_producer.get_docs_with_field(field_info)
+        if let Some(dv_producer) = self.dv_producers_by_field.get(&field_info.name) {
+            dv_producer.get_docs_with_field(field_info)
+        } else {
+            bail!(
+                "get_docs_with_field producer for {} {:?} error.",
+                field_info.name,
+                field_info.doc_values_type
+            )
+        }
     }
 
     fn check_integrity(&self) -> Result<()> {
@@ -522,6 +593,7 @@ pub type ThreadLocalDocValueProducer = ThreadLocal<Arc<dyn DocValuesProducer>>;
 pub struct SegmentReader<D: Directory, C: Codec> {
     pub si: Arc<SegmentCommitInfo<D, C>>,
     pub live_docs: BitsRef,
+    pub live_docs_fixed: Option<Arc<FixedBitSet>>,
     num_docs: i32,
     pub core: Arc<SegmentCoreReaders<D, C>>,
     pub is_nrt: bool,
@@ -542,12 +614,13 @@ impl<D: Directory + 'static, C: Codec> SegmentReader<D, C> {
     pub fn new(
         si: Arc<SegmentCommitInfo<D, C>>,
         live_docs: BitsRef,
+        live_docs_fixed: Option<Arc<FixedBitSet>>,
         num_docs: i32,
         core: Arc<SegmentCoreReaders<D, C>>,
         is_nrt: bool,
         field_infos: Arc<FieldInfos>,
     ) -> SegmentReader<D, C> {
-        let max_preload_num = num_cpus::get_physical() * 3;
+        let max_preload_num = num_cpus::get_physical() * 5;
         let mut dv_producers_preload: Vec<Arc<dyn DocValuesProducer>> =
             Vec::with_capacity(max_preload_num);
         let mut dv_providers_preload: Vec<RefCell<HashMap<String, DocValuesProviderEnum>>> =
@@ -579,6 +652,7 @@ impl<D: Directory + 'static, C: Codec> SegmentReader<D, C> {
         SegmentReader {
             si,
             live_docs,
+            live_docs_fixed,
             num_docs,
             core,
             is_nrt,
@@ -597,14 +671,22 @@ impl<D: Directory + 'static, C: Codec> SegmentReader<D, C> {
         core: Arc<SegmentCoreReaders<D, C>>,
     ) -> Result<Self> {
         let field_infos = Self::init_field_infos(si.as_ref(), core.as_ref())?;
-        Ok(Self::new(si, live_docs, num_docs, core, true, field_infos))
+        Ok(Self::new(
+            si,
+            live_docs.clone(),
+            Self::live_docs_fixed(live_docs),
+            num_docs,
+            core,
+            true,
+            field_infos,
+        ))
     }
 
     pub fn build_from_reader(
         si: Arc<SegmentCommitInfo<D, C>>,
         sr: &SegmentReader<D, C>,
     ) -> Result<Self> {
-        let live_docs: BitsRef = if si.has_deletions() {
+        let live_docs = if si.has_deletions() {
             si.info.codec().live_docs_format().read_live_docs(
                 Arc::clone(&si.info.directory),
                 si.as_ref(),
@@ -642,7 +724,8 @@ impl<D: Directory + 'static, C: Codec> SegmentReader<D, C> {
 
         Ok(SegmentReader::new(
             si,
-            live_docs,
+            live_docs.clone(),
+            Self::live_docs_fixed(live_docs),
             num_docs,
             Arc::clone(&sr.core),
             is_nrt,
@@ -665,7 +748,9 @@ impl<D: Directory + 'static, C: Codec> SegmentReader<D, C> {
     pub fn check_bounds(&self, doc_id: DocId) {
         debug_assert!(
             doc_id >= 0 && doc_id < self.max_docs(),
-            format!("doc_id={} max_docs={}", doc_id, self.max_docs(),)
+            "doc_id={} max_docs={}",
+            doc_id,
+            self.max_docs(),
         );
     }
 
@@ -691,19 +776,30 @@ impl<D: Directory + 'static, C: Codec> SegmentReader<D, C> {
         };
 
         let live_docs = if si.has_deletions() {
-            codec.live_docs_format().read_live_docs(
+            si.info.codec().live_docs_format().read_live_docs(
                 Arc::clone(&si.info.directory),
-                si,
+                si.as_ref(),
                 &IOContext::READ,
             )?
         } else {
+            Arc::new(MatchAllBits::new(si.info.max_doc as usize))
+        };
+
+        let live_docs_fixed = if si.has_deletions() {
+            Some(codec.live_docs_format().read_live_docs_fixed(
+                Arc::clone(&si.info.directory),
+                si,
+                &IOContext::READ,
+            )?)
+        } else {
             assert_eq!(si.del_count(), 0);
-            Arc::new(MatchAllBits::new(si.info.max_doc() as usize))
+            None
         };
 
         Ok(SegmentReader::new(
             Arc::clone(si),
             live_docs,
+            live_docs_fixed,
             num_docs,
             core,
             false,
@@ -715,6 +811,23 @@ impl<D: Directory + 'static, C: Codec> SegmentReader<D, C> {
         match self.field_infos.field_info_by_name(field) {
             Some(fi) if fi.doc_values_type == dv_type => Some(fi),
             _ => None,
+        }
+    }
+
+    fn live_docs_fixed(live_docs: BitsRef) -> Option<Arc<FixedBitSet>> {
+        let mut seted = 0;
+        let mut fixed = FixedBitSet::new(live_docs.len());
+        for i in 0..live_docs.len() {
+            if live_docs.get(i).unwrap_or(false) {
+                fixed.set(i);
+                seted += 1;
+            }
+        }
+
+        if seted == fixed.len() {
+            None
+        } else {
+            Some(Arc::new(fixed))
         }
     }
 
@@ -880,6 +993,10 @@ where
 
     fn live_docs(&self) -> BitsRef {
         Arc::clone(&self.live_docs)
+    }
+
+    fn live_docs_fixed(&self) -> Option<Arc<FixedBitSet>> {
+        self.live_docs_fixed.clone()
     }
 
     fn field_info(&self, field: &str) -> Option<&FieldInfo> {
@@ -1052,12 +1169,22 @@ where
         if let Some(field_info) = self.field_infos.field_info_by_name(field) {
             if field_info.has_norms() {
                 assert!(self.core.norms_producer.is_some());
-                let norms_producer = self.core.norms_producer.as_ref().unwrap();
+                let norms_producer = match self.core.norms_producer.as_ref() {
+                    Some(norms_producer) => norms_producer,
+                    _ => bail!(IllegalState(format!(
+                        "core.norms_producer is none , field: {}",
+                        field
+                    ))),
+                };
                 return Ok(Some(norms_producer.norms(&field_info)?));
             }
         }
 
         Ok(None)
+    }
+
+    fn norm_cache(&self, field: &str) -> Option<Arc<Vec<u8>>> {
+        self.core.norms_cache.get(field).cloned()
     }
 
     fn get_docs_with_field(&self, field: &str) -> Result<Box<dyn BitsMut>> {

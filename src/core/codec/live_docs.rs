@@ -41,6 +41,14 @@ pub trait LiveDocsFormat {
         context: &IOContext,
     ) -> Result<BitsRef>;
 
+    /// Read live docs bits.
+    fn read_live_docs_fixed<D: Directory, C: Codec>(
+        &self,
+        dir: Arc<D>,
+        info: &SegmentCommitInfo<D, C>,
+        context: &IOContext,
+    ) -> Result<Arc<FixedBitSet>>;
+
     /// Persist live docs bits.  Use {@link
     /// SegmentCommitInfo#getNextDelGen} to determine the
     /// generation of the deletes file you should write to. */
@@ -88,6 +96,46 @@ impl LiveDocsFormat for Lucene50LiveDocsFormat {
         info: &SegmentCommitInfo<D, C>,
         context: &IOContext,
     ) -> Result<BitsRef> {
+        let gen = info.del_gen();
+        let name = file_name_from_generation(info.info.name.as_str(), EXTENSION, gen as u64);
+        let length = info.info.max_doc as usize;
+
+        let mut index_stream = dir.open_checksum_input(name.as_str(), context)?;
+        check_index_header(
+            &mut index_stream,
+            CODEC_NAME,
+            VERSION_START,
+            VERSION_CURRENT,
+            &info.info.id,
+            to_base36(gen as u64).as_str(),
+        )?;
+
+        let num_words = bits2words(length);
+        let mut bits: Vec<i64> = Vec::with_capacity(num_words);
+        for _ in 0..num_words {
+            bits.push(index_stream.read_long()?);
+        }
+
+        check_footer(&mut index_stream)?;
+
+        let fix_bits = FixedBitSet::copy_from(bits, length)?;
+        if fix_bits.len() - fix_bits.cardinality() == info.del_count() as usize {
+            Ok(Arc::new(fix_bits))
+        } else {
+            bail!(CorruptIndex(format!(
+                "bits.deleted= {} info.delcount= {}",
+                fix_bits.len() - fix_bits.cardinality(),
+                info.del_count()
+            )))
+        }
+    }
+
+    fn read_live_docs_fixed<D: Directory, C: Codec>(
+        &self,
+        dir: Arc<D>,
+        info: &SegmentCommitInfo<D, C>,
+        context: &IOContext,
+    ) -> Result<Arc<FixedBitSet>> {
         let gen = info.del_gen();
         let name = file_name_from_generation(info.info.name.as_str(), EXTENSION, gen as u64);
         let length = info.info.max_doc as usize;

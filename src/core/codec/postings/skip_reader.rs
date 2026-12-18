@@ -18,7 +18,7 @@ use core::codec::postings::posting_format::BLOCK_SIZE;
 use core::store::io::{DataInput, IndexInput, RandomAccessInput};
 use core::util::{log, DocId};
 
-use error::Result;
+use error::{ErrorKind::IllegalState, Result};
 
 /// used to buffer the top skip levels
 struct SkipBuffer {
@@ -384,7 +384,10 @@ impl Lucene50SkipReader {
     /// Seeks the skip entry on the given level
     pub fn seek_child(&mut self, level: i32) -> Result<()> {
         let ulevel = level as usize;
-        let skip_stream = self.skip_stream[ulevel].as_mut().unwrap();
+        let skip_stream = match self.skip_stream[ulevel].as_mut() {
+            Some(skip_stream) => skip_stream,
+            _ => bail!(IllegalState("skip_stream[ulevel] is none!".into())),
+        };
         skip_stream.seek(self.last_child_pointer)?;
         self.num_skipped[ulevel] = self.num_skipped[ulevel + 1] - self.skip_interval[ulevel + 1];
         self.skip_doc[ulevel] = self.last_doc;
@@ -396,7 +399,11 @@ impl Lucene50SkipReader {
         self.doc_pointer[level] = self.last_doc_pointer;
         if let Some(ref mut pos_pointer) = self.pos_pointer {
             pos_pointer[level] = self.last_pos_pointer;
-            self.pos_buffer_upto.as_mut().unwrap()[level] = self.last_pos_buffer_upto;
+            if let Some(pos_buffer_upto) = self.pos_buffer_upto.as_mut() {
+                pos_buffer_upto[level] = self.last_pos_buffer_upto;
+            } else {
+                bail!(IllegalState("pos_buffer_upto[level] is none!".into()));
+            }
             if let Some(ref mut payload_byte_upto) = self.payload_byte_upto {
                 payload_byte_upto[level] = self.last_payload_byte_upto;
             }
@@ -417,7 +424,10 @@ impl Lucene50SkipReader {
 
         if let Some(ref mut pos_pointer) = self.pos_pointer {
             self.last_pos_pointer = pos_pointer[level];
-            self.last_pos_buffer_upto = self.pos_buffer_upto.as_mut().unwrap()[level];
+            self.last_pos_buffer_upto = match self.pos_buffer_upto.as_mut() {
+                Some(pos_buffer_upto) => pos_buffer_upto[level],
+                _ => bail!(IllegalState("pos_buffer_upto is none!".into())),
+            };
             if let Some(ref mut pay_pointer) = self.pay_pointer {
                 self.last_pay_pointer = pay_pointer[level];
             }
@@ -437,8 +447,11 @@ impl Lucene50SkipReader {
             let pointer = self.stream(level)?.read_vlong()?;
             self.pos_pointer.as_mut().unwrap()[level] += pointer;
             let upto = self.stream(level)?.read_vint()?;
-            self.pos_buffer_upto.as_mut().unwrap()[level] = upto;
-
+            if let Some(pos_buffer_upto) = self.pos_buffer_upto.as_mut() {
+                pos_buffer_upto[level] = upto;
+            } else {
+                bail!(IllegalState("pos_buffer_upto is none!".into()))
+            }
             if self.payload_byte_upto.is_some() {
                 let upto = self.stream(level)?.read_vint()?;
                 self.payload_byte_upto.as_mut().unwrap()[level] = upto;
@@ -471,19 +484,26 @@ impl Lucene50SkipReader {
             self.number_of_skip_levels = self.max_number_of_skip_levels;
         }
 
-        self.skip_stream[0]
-            .as_mut()
-            .unwrap()
-            .seek(self.skip_pointer[0])?;
+        if let Some(skip_stream) = self.skip_stream[0].as_mut() {
+            skip_stream.seek(self.skip_pointer[0])?;
+        } else {
+            bail!(IllegalState("skip_stream[0] is none!".into()));
+        }
 
         let mut to_buffer = self.number_of_levels_to_buffer;
 
         for i in (1..self.number_of_skip_levels as usize).rev() {
             // the length of the current level
-            let length = self.skip_stream[0].as_mut().unwrap().read_vlong()?;
+            let length = match self.skip_stream[0].as_mut() {
+                Some(skip_stream) => skip_stream.read_vlong()?,
+                _ => bail!(IllegalState("skip_stream[0] is none!".into())),
+            };
 
             // the start pointer of the current level
-            self.skip_pointer[i] = self.skip_stream[0].as_mut().unwrap().file_pointer();
+            self.skip_pointer[i] = match self.skip_stream[0].as_mut() {
+                Some(skip_stream) => skip_stream.file_pointer(),
+                _ => bail!(IllegalState("skip_stream[0] is none!".into())),
+            };
             if to_buffer > 0 {
                 // buffer this level
                 let stream = { SkipBuffer::new(self.stream(0)?, length as i32)? };
@@ -500,13 +520,25 @@ impl Lucene50SkipReader {
                 //
 
                 // move base stream beyond the current level
-                let fp = self.skip_stream[0].as_mut().unwrap().file_pointer();
-                self.skip_stream[0].as_mut().unwrap().seek(fp + length)?;
+                let fp = match self.skip_stream[0].as_mut() {
+                    Some(skip_stream) => skip_stream.file_pointer(),
+                    _ => bail!(IllegalState("skip_stream[0] is none!".into())),
+                };
+
+                if let Some(skip_stream) = self.skip_stream[0].as_mut() {
+                    skip_stream.seek(fp + length)?;
+                } else {
+                    bail!(IllegalState("skip_stream[0] is none!".into()));
+                }
             }
         }
 
         // use base stream for the lowest level
-        self.skip_pointer[0] = self.skip_stream[0].as_mut().unwrap().file_pointer();
+        self.skip_pointer[0] = match self.skip_stream[0].as_mut() {
+            Some(skip_stream) => skip_stream.file_pointer(),
+            _ => bail!(IllegalState("skip_stream[0] is none!".into())),
+        };
+
         Ok(())
     }
 
@@ -531,8 +563,10 @@ impl Lucene50SkipReader {
 
         if level != 0 {
             // read the child pointer if we are not on the leaf level
-            self.child_pointer[ulevel] = self.skip_stream[ulevel].as_mut().unwrap().read_vlong()?
-                + self.skip_pointer[ulevel - 1];
+            self.child_pointer[ulevel] = match self.skip_stream[ulevel].as_mut() {
+                Some(skip_stream) => skip_stream.read_vlong()? + self.skip_pointer[ulevel - 1],
+                _ => bail!(IllegalState("skip_stream[ulevel] is none!".into())),
+            };
         }
 
         Ok(true)
@@ -540,7 +574,11 @@ impl Lucene50SkipReader {
 
     fn stream(&mut self, id: usize) -> Result<&mut dyn IndexInput> {
         debug_assert!(id < self.skip_stream.len());
-        Ok(self.skip_stream[id].as_mut().unwrap().as_mut())
+        if let Some(skip_stream) = self.skip_stream[id].as_mut() {
+            Ok(skip_stream.as_mut())
+        } else {
+            bail!(IllegalState("skip_stream[id] is none!".into()))
+        }
     }
 
     /// Returns the id of the doc to which the last call of {@link #skipTo(int)}

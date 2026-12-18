@@ -16,7 +16,6 @@ use core::search::scorer::Scorer;
 use core::search::similarity::SimScorer;
 use core::search::DocIterator;
 use core::util::DocId;
-use error::Result;
 
 pub struct TermScorer<T: PostingIterator> {
     sim_scorer: Box<dyn SimScorer>,
@@ -32,19 +31,15 @@ impl<T: PostingIterator> TermScorer<T> {
     }
 
     fn freq(&self) -> i32 {
-        if let Ok(f) = self.postings_iterator.freq() {
-            f
-        } else {
-            1
-        }
+        self.postings_iterator.freq()
     }
 }
 
 impl<T: PostingIterator> Scorer for TermScorer<T> {
-    fn score(&mut self) -> Result<f32> {
+    fn score(&mut self) -> f64 {
         let doc_id = self.doc_id();
         let freq = self.freq();
-        Ok(self.sim_scorer.score(doc_id, freq as f32)?)
+        self.sim_scorer.score(doc_id, freq as f64)
     }
 }
 
@@ -53,11 +48,11 @@ impl<T: PostingIterator> DocIterator for TermScorer<T> {
         self.postings_iterator.doc_id()
     }
 
-    fn next(&mut self) -> Result<DocId> {
+    fn next(&mut self) -> DocId {
         self.postings_iterator.next()
     }
 
-    fn advance(&mut self, target: DocId) -> Result<DocId> {
+    fn advance(&mut self, target: DocId) -> DocId {
         self.postings_iterator.advance(target)
     }
 

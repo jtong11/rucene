@@ -38,12 +38,12 @@ pub const TERM: &str = "term";
 #[derive(Clone, Debug, PartialEq)]
 pub struct TermQuery {
     pub term: Term,
-    pub boost: f32,
+    pub boost: f64,
     pub ctx: Option<KeyedContext>,
 }
 
 impl TermQuery {
-    pub fn new<T: Into<Option<KeyedContext>>>(term: Term, boost: f32, ctx: T) -> TermQuery {
+    pub fn new<T: Into<Option<KeyedContext>>>(term: Term, boost: f64, ctx: T) -> TermQuery {
         let ctx = ctx.into();
         TermQuery { term, boost, ctx }
     }
@@ -117,7 +117,7 @@ impl fmt::Display for TermQuery {
 
 struct TermWeight<C: Codec> {
     term: Term,
-    boost: f32,
+    boost: f64,
     similarity: Box<dyn Similarity<C>>,
     sim_weight: Box<dyn SimWeight<C>>,
     needs_scores: bool,
@@ -126,7 +126,7 @@ struct TermWeight<C: Codec> {
 impl<C: Codec> TermWeight<C> {
     pub fn new(
         term: Term,
-        boost: f32,
+        boost: f64,
         similarity: Box<dyn Similarity<C>>,
         sim_weight: Box<dyn SimWeight<C>>,
         needs_scores: bool,
@@ -166,11 +166,11 @@ impl<C: Codec> Weight<C> for TermWeight<C> {
         TERM
     }
 
-    fn normalize(&mut self, norm: f32, boost: f32) {
+    fn normalize(&mut self, norm: f64, boost: f64) {
         self.sim_weight.normalize(norm, boost * self.boost)
     }
 
-    fn value_for_normalization(&self) -> f32 {
+    fn value_for_normalization(&self) -> f64 {
         self.sim_weight.get_value_for_normalization()
     }
 
@@ -186,9 +186,9 @@ impl<C: Codec> Weight<C> for TermWeight<C> {
         };
 
         if let Some(mut postings_iterator) = reader.reader.postings(&self.term, flags as i32)? {
-            let new_doc = postings_iterator.advance(doc)?;
+            let new_doc = postings_iterator.advance(doc);
             if new_doc == doc {
-                let freq = postings_iterator.freq()? as f32;
+                let freq = postings_iterator.freq() as f64;
 
                 let freq_expl = Explanation::new(true, freq, format!("termFreq={}", freq), vec![]);
                 let score_expl = self.sim_weight.explain(reader.reader, doc, freq_expl)?;
@@ -206,7 +206,7 @@ impl<C: Codec> Weight<C> for TermWeight<C> {
         }
         Ok(Explanation::new(
             false,
-            0f32,
+            0f64,
             "no matching term".to_string(),
             vec![],
         ))
@@ -224,5 +224,225 @@ impl<C: Codec> fmt::Display for TermWeight<C> {
             &self.similarity,
             self.needs_scores
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use core::analysis::WhitespaceTokenizer;
+    use core::doc::{Field, FieldType, Fieldable, IndexOptions, Term};
+    use core::index::writer::{IndexWriter, IndexWriterConfig};
+    use core::search::collector::TopDocsCollector;
+    use core::search::{DefaultIndexSearcher, IndexSearcher};
+    use core::store::directory::{close_dir, open_dir};
+
+    use core::index::reader::IndexReader;
+    use core::search::query::MatchAllDocsQuery;
+    use std::io;
+    use std::sync::Arc;
+
+    fn indexed_text_field_type() -> FieldType {
+        let mut field_type = FieldType::default();
+        field_type.index_options = IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+        field_type.store_term_vectors = true;
+        field_type.store_term_vector_offsets = true;
+        field_type.store_term_vector_positions = true;
+        field_type
+    }
+
+    fn new_index_text_field(field_name: String, text: String) -> Field {
+        let token_stream = WhitespaceTokenizer::new(Box::new(StringReader::new(text)));
+        Field::new(
+            field_name,
+            indexed_text_field_type(),
+            None,
+            Some(Box::new(token_stream)),
+        )
+    }
+
+    struct StringReader {
+        text: String,
+        index: usize,
+    }
+
+    impl StringReader {
+        fn new(text: String) -> Self {
+            StringReader { text, index: 0 }
+        }
+    }
+
+    impl io::Read for StringReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remain = buf.len().min(self.text.len() - self.index);
+            if remain > 0 {
+                buf[..remain]
+                    .copy_from_slice(&self.text.as_bytes()[self.index..self.index + remain]);
+                self.index += remain;
+            }
+            Ok(remain)
+        }
+    }
+
+    #[test]
+    fn test_term_weight() {
+        // create index directory
+        let dir_name = "/tmp/term_weight";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick red fox jumps over the sleepy cat";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+
+        {
+            let term_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "cat".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            println!("term_query = {}", term_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&term_query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 1);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let term_weight = term_query.create_weight(&index_searcher, true).unwrap();
+            println!("term_weight = {}", term_weight);
+            for reader in reader.leaves() {
+                let explanation = term_weight.explain(&reader, 1).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = term_weight.query_type();
+            assert_eq!(query_type, "term");
+            let needs_scores = term_weight.needs_scores();
+            assert_eq!(needs_scores, true);
+        }
+
+        {
+            let term_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "dogg".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            println!("term_query = {}", term_query);
+
+            let mut collector = TopDocsCollector::new(10);
+            index_searcher.search(&term_query, &mut collector).unwrap();
+            let top_docs = collector.top_docs();
+            assert_eq!(top_docs.total_hits(), 0);
+
+            let reader = writer.get_reader(true, false).unwrap();
+            let term_weight = term_query.create_weight(&index_searcher, true).unwrap();
+            println!("term_weight = {}", term_weight);
+            for reader in reader.leaves() {
+                let explanation = term_weight.explain(&reader, 0).unwrap().to_string(1);
+                println!("explanation = {}", explanation);
+            }
+
+            let query_type = term_weight.query_type();
+            assert_eq!(query_type, "term");
+            let needs_scores = term_weight.needs_scores();
+            assert_eq!(needs_scores, true);
+        }
+
+        close_dir(dir_name).unwrap();
+    }
+
+    #[test]
+    fn test_searcher_parallel_with_term() {
+        // create index directory
+        let dir_name = "/tmp/test_searcher_parallel_with_term";
+        let directory = Arc::new(open_dir(dir_name).unwrap());
+        // create index writer
+        let config = Arc::new(IndexWriterConfig::default());
+        let writer = IndexWriter::new(directory, config).unwrap();
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick red fox jumps over the sleepy cat";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        {
+            let mut doc: Vec<Box<dyn Fieldable>> = vec![];
+            // add indexed text field
+            let text = "the quick brown fox jumps over the lazy dog";
+            doc.push(Box::new(new_index_text_field("title".into(), text.into())));
+            // add the document
+            writer.add_document(doc).unwrap();
+        }
+
+        // flush to disk
+        writer.commit().unwrap();
+        // new index search
+        let reader = writer.get_reader(true, false).unwrap();
+        let mut index_searcher = DefaultIndexSearcher::new(Arc::new(reader));
+        index_searcher.with_thread_pool(2);
+
+        {
+            let term_query: TermQuery = TermQuery::new(
+                Term::new("title".into(), "quick".as_bytes().to_vec()),
+                1.0,
+                None,
+            );
+            assert_eq!(3, index_searcher.count(&term_query).unwrap());
+            let explain = index_searcher.explain(&term_query, 0).unwrap();
+            println!("explain = {:}", explain.to_string(2));
+        }
+
+        {
+            let match_all_query = MatchAllDocsQuery;
+            assert_eq!(3, index_searcher.count(&match_all_query).unwrap());
+        }
+
+        close_dir(dir_name).unwrap();
     }
 }

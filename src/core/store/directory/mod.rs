@@ -26,3 +26,28 @@ pub use self::mmap_directory::*;
 mod tracking_directory_wrapper;
 
 pub use self::tracking_directory_wrapper::*;
+
+use error::Result;
+use std::fs::{create_dir_all, remove_dir_all};
+use std::path::Path;
+
+pub fn open_dir(path: &str) -> Result<FSDirectory> {
+    // create index directory
+    let dir_path = Path::new(path);
+    if dir_path.exists() {
+        remove_dir_all(&dir_path)?;
+        create_dir_all(&dir_path)?;
+    }
+
+    FSDirectory::with_path(&dir_path)
+}
+
+pub fn close_dir(path: &str) -> Result<()> {
+    // create index directory
+    let dir_path = Path::new(path);
+    if dir_path.exists() {
+        remove_dir_all(&dir_path)?;
+    }
+
+    Ok(())
+}

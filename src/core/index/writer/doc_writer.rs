@@ -38,7 +38,6 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::Duration;
 
-use num_cpus;
 use std::sync::atomic::Ordering::{Acquire, Release};
 
 ///
@@ -153,7 +152,7 @@ where
             delete_queue: Arc::new(DocumentsWriterDeleteQueue::default()),
             ticket_queue: DocumentsWriterFlushQueue::new(),
             pending_changes_in_current_full_flush: Volatile::new(false),
-            per_thread_pool: DocumentsWriterPerThreadPool::new(),
+            per_thread_pool: DocumentsWriterPerThreadPool::new(Some(config.dwpt_thread_num)),
             flush_policy,
             flush_control,
             config,
@@ -181,7 +180,6 @@ where
         self.index_writer.upgrade().unwrap()
     }
 
-    #[allow(clippy::mut_from_ref)]
     unsafe fn doc_writer_mut(&self, _l: &MutexGuard<()>) -> &mut DocumentsWriter<D, C, MS, MP> {
         let w = self as *const DocumentsWriter<D, C, MS, MP> as *mut DocumentsWriter<D, C, MS, MP>;
         &mut *w
@@ -203,25 +201,29 @@ where
         let mut has_event = self.pre_update()?;
 
         let per_thread: Arc<ThreadState<D, C, MS, MP>> = self.obtain_and_lock()?;
-        let seq_no = {
-            let l = match per_thread.lock.lock() {
+        let res = {
+            let guard = match per_thread.lock.lock() {
                 Ok(g) => g,
                 Err(e) => {
                     bail!(
-                        "update document try obtain per_thread.lock failed by: {:?}",
-                        e
+                        "update document try obtain per_thread.state failed by: {:?}",
+                        e.to_string()
                     );
                 }
             };
-            let per_thread_mut = per_thread.thread_state_mut(&l);
-            self.do_update_documents(per_thread_mut, docs, del_term)?
+            let per_thread_mut = per_thread.thread_state_mut(&guard);
+            self.do_update_documents(per_thread_mut, docs, del_term)
         };
 
         self.per_thread_pool.release(per_thread);
 
-        has_event = self.post_update(has_event)?;
-
-        Ok((seq_no, has_event))
+        match res {
+            Ok(seq_no) => {
+                has_event = self.post_update(has_event)?;
+                Ok((seq_no, has_event))
+            }
+            Err(e) => bail!("update document failed. err={:?}", e.to_string()),
+        }
     }
 
     fn do_update_documents<F: Fieldable>(
@@ -244,9 +246,12 @@ where
         let num_docs_in_ram = if res.is_err() {
             // TODO, we should only deal with AbortException here instead of
             // all errors
-            let mut dwpt = self.flush_control.do_on_abort(per_thread);
-            dwpt.as_mut().unwrap().abort();
-            dwpt.as_ref().unwrap().num_docs_in_ram
+
+            // let mut dwpt = self.flush_control.do_on_abort(per_thread);
+            // dwpt.as_mut().unwrap().abort();
+            // dwpt.as_ref().unwrap().num_docs_in_ram
+
+            per_thread.dwpt().num_docs_in_ram
         } else {
             per_thread.dwpt().num_docs_in_ram
         };
@@ -257,15 +262,15 @@ where
         self.num_docs_in_ram
             .fetch_add(num_docs_in_ram - dwpt_num_docs, Ordering::AcqRel);
 
+        self.flush_control
+            .do_after_document(per_thread, is_update)?;
+
         let seq_no = match res {
             Ok(n) => n,
             Err(e) => {
                 return Err(e);
             }
         };
-
-        self.flush_control
-            .do_after_document(per_thread, is_update)?;
 
         debug_assert!(seq_no > per_thread.last_seq_no());
         per_thread.set_last_seq_no(seq_no);
@@ -293,25 +298,29 @@ where
         let mut has_event = self.pre_update()?;
 
         let per_thread: Arc<ThreadState<D, C, MS, MP>> = self.obtain_and_lock()?;
-        let seq_no = {
+        let res = {
             let guard = match per_thread.lock.lock() {
                 Ok(g) => g,
                 Err(e) => {
                     bail!(
                         "update document try obtain per_thread.state failed by: {:?}",
-                        e
+                        e.to_string()
                     );
                 }
             };
             let per_thread_mut = per_thread.thread_state_mut(&guard);
-            self.do_update_document(per_thread_mut, doc, del_term)?
+            self.do_update_document(per_thread_mut, doc, del_term)
         };
 
         self.per_thread_pool.release(per_thread);
 
-        has_event = self.post_update(has_event)?;
-
-        Ok((seq_no, has_event))
+        match res {
+            Ok(seq_no) => {
+                has_event = self.post_update(has_event)?;
+                Ok((seq_no, has_event))
+            }
+            Err(e) => bail!("update document failed. err={:?}", e.to_string()),
+        }
     }
 
     fn do_update_document<F: Fieldable>(
@@ -334,10 +343,11 @@ where
         let num_docs_in_ram = if res.is_err() {
             // TODO, we should only deal with AbortException here instead of
             // all errors
-            let mut dwpt = self.flush_control.do_on_abort(per_thread);
+            // let mut dwpt = self.flush_control.do_on_abort(per_thread);
 
-            dwpt.as_mut().unwrap().abort();
-            dwpt.as_ref().unwrap().num_docs_in_ram
+            // dwpt.as_mut().unwrap().abort();
+            // dwpt.as_ref().unwrap().num_docs_in_ram
+            per_thread.dwpt().num_docs_in_ram
         } else {
             per_thread.dwpt().num_docs_in_ram
         };
@@ -567,9 +577,7 @@ where
     }
 
     fn start_flush_daemon(&self) {
-        let thread_num = 5.max(8.min(num_cpus::get() / 2));
-
-        for _i in 0..thread_num {
+        for _i in 0..self.config.flush_thread_num {
             let index_writer_inner = self.index_writer.clone();
             let closed = self.closed.clone();
             thread::spawn(move || loop {
