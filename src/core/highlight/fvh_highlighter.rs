@@ -24,7 +24,6 @@ use core::search::query::Query;
 use core::util::DocId;
 use error::Result;
 
-
 const DEFAULT_PHRASE_HIGHLIGHT: bool = true;
 const DEFAULT_FIELD_MATCH: bool = true;
 const DEFAULT_PHRASE_LIMIT: i32 = 256;

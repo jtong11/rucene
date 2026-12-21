@@ -182,4 +182,3 @@ pub trait FilterDirectory {
     type Dir: Directory;
     fn dir(&self) -> &Self::Dir;
 }
-

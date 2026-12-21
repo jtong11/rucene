@@ -207,11 +207,7 @@ impl BKDReader {
         if !self.packed_index.is_empty() {
             ByteArrayDataInput::new(self.packed_index.as_ref()).read_vlong()
         } else {
-            let min_fp = self
-                .leaf_block_fps
-                .iter()
-                .min()
-                .map_or(i64::MAX, |v| *v);
+            let min_fp = self.leaf_block_fps.iter().min().map_or(i64::MAX, |v| *v);
             Ok(min_fp)
         }
     }

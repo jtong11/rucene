@@ -34,7 +34,6 @@ mod search_manager;
 
 pub use self::search_manager::*;
 
-
 use core::util::DocId;
 
 use error::Result;

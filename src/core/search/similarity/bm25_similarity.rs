@@ -421,16 +421,12 @@ mod tests {
     fn test_idf() {
         let collection_stats = CollectionStatistics::new(String::from("world"), 0, 11, -1, 0, 0);
         let term_stats = vec![TermStatistics::new(Vec::new(), 1, -1)];
-        assert!(
-            (BM25Similarity::idf(&term_stats, &collection_stats) - (8f64).ln())
-                < f64::EPSILON
-        );
+        assert!((BM25Similarity::idf(&term_stats, &collection_stats) - (8f64).ln()) < f64::EPSILON);
 
         let collection_stats = CollectionStatistics::new(String::from("world"), 0, 35, 32, -1, -1);
         let term_stats = vec![TermStatistics::new(Vec::new(), 1, -1)];
         assert!(
-            (BM25Similarity::idf(&term_stats, &collection_stats) - (22f64).ln())
-                < f64::EPSILON
+            (BM25Similarity::idf(&term_stats, &collection_stats) - (22f64).ln()) < f64::EPSILON
         );
     }
 

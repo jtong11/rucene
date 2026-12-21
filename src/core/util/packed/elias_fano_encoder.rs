@@ -58,8 +58,7 @@ impl EliasFanoEncoder {
                 num_low_bits = LONG_SIZE_32 - 1 - low_bits_fac.leading_zeros() as i32;
             }
         }
-        let lower_bits_mask =
-            i64::MAX.unsigned_shift((LONG_SIZE_32 - 1 - num_low_bits) as usize);
+        let lower_bits_mask = i64::MAX.unsigned_shift((LONG_SIZE_32 - 1 - num_low_bits) as usize);
         let num_longs_for_low_bits = Self::num_longs_for_bits(num_values * num_low_bits as i64);
         if num_longs_for_low_bits > i32::MAX.into() {
             bail!(IllegalArgument(format!(
