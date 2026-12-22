@@ -13,7 +13,7 @@
 
 use core::search::scorer::Scorer;
 use core::search::{DocIterator, NO_MORE_DOCS};
-use core::util::{DisiPriorityQueue, DocId, TinySet};
+use core::util::{DocId, TinySet};
 
 pub const DEFAULT_MIN_SHOULD_MATCH: i32 = 1;
 
@@ -31,14 +31,10 @@ impl<T: Scorer> DisjunctionSumScorer<T> {
         needs_scores: bool,
         min_should_match: i32,
     ) -> DisjunctionSumScorer<T> {
-        debug_assert!(children.len() > 0);
+        debug_assert!(!children.is_empty());
 
         let cost = children.iter().map(|w| w.cost()).sum();
-        let sub_scorers = if min_should_match > DEFAULT_MIN_SHOULD_MATCH {
-            SubScorers::SQ(SimpleQueue::new(children))
-        } else {
-            SubScorers::SBQ(SimpleBitSet::new(children))
-        };
+        let sub_scorers = SubScorers::new(children, needs_scores, min_should_match);
 
         DisjunctionSumScorer {
             sub_scorers,
@@ -95,10 +91,10 @@ impl<T: Scorer> DisjunctionMaxScorer<T> {
         tie_breaker_multiplier: f64,
         needs_scores: bool,
     ) -> DisjunctionMaxScorer<T> {
-        debug_assert!(children.len() > 0);
+        debug_assert!(!children.is_empty());
 
         let cost = children.iter().map(|w| w.cost()).sum();
-        let sub_scorers = SubScorers::SBQ(SimpleBitSet::new(children));
+        let sub_scorers = SubScorers::new(children, needs_scores, DEFAULT_MIN_SHOULD_MATCH);
 
         DisjunctionMaxScorer {
             sub_scorers,
@@ -140,286 +136,58 @@ impl<T: Scorer> DocIterator for DisjunctionMaxScorer<T> {
 pub enum SubScorers<T: Scorer> {
     SQ(SimpleQueue<T>),
     SBQ(SimpleBitSet<T>),
-    #[allow(dead_code)]
-    DPQ(DisiPriorityQueue<T>),
 }
 
 impl<T: Scorer> SubScorers<T> {
-    fn score_sum(&mut self) -> f64 {
-        let mut score: f64 = 0.0f64;
-
-        match self {
-            SubScorers::SQ(sq) => {
-                let doc_id = sq.curr_doc;
-                for s in sq.scorers.iter_mut() {
-                    if s.doc_id() == doc_id {
-                        let sub_score = s.score();
-                        score += sub_score;
-                    }
-                }
-            }
-            SubScorers::SBQ(sbq) => {
-                score = sbq.score_sum;
-            }
-            SubScorers::DPQ(dpq) => {
-                let mut disi = dpq.top_list();
-
-                loop {
-                    let sub_score = disi.inner_mut().score();
-                    score += sub_score;
-
-                    if disi.next.is_null() {
-                        break;
-                    } else {
-                        unsafe { disi = &mut *disi.next };
-                    }
-                }
-            }
+    fn new(children: Vec<T>, needs_scores: bool, min_should_match: i32) -> Self {
+        if min_should_match > DEFAULT_MIN_SHOULD_MATCH {
+            SubScorers::SQ(SimpleQueue::new(children))
+        } else {
+            SubScorers::SBQ(SimpleBitSet::with_needs_scores(children, needs_scores))
         }
+    }
 
-        score
+    fn score_sum(&mut self) -> f64 {
+        match self {
+            SubScorers::SQ(scan) => scan.score_sum(),
+            SubScorers::SBQ(window) => window.score_sum,
+        }
     }
 
     fn score_max(&mut self, tie_breaker_multiplier: f64) -> f64 {
-        let mut score_sum = 0.0f64;
-        let mut score_max = f64::NEG_INFINITY;
-
         match self {
-            SubScorers::SQ(sq) => {
-                let doc_id = sq.curr_doc;
-                for s in sq.scorers.iter_mut() {
-                    if s.doc_id() == doc_id {
-                        let sub_score = s.score();
-
-                        score_sum += sub_score;
-                        score_max = score_max.max(sub_score);
-                    }
-                }
-            }
-            SubScorers::SBQ(sbq) => {
-                score_sum = sbq.score_sum;
-                score_max = sbq.score_max;
-            }
-            SubScorers::DPQ(dbq) => {
-                let mut disi = dbq.top_list();
-
-                loop {
-                    let sub_score = disi.inner_mut().score();
-                    score_sum += sub_score;
-                    if sub_score > score_max {
-                        score_max = sub_score;
-                    }
-
-                    if disi.next.is_null() {
-                        break;
-                    } else {
-                        unsafe { disi = &mut *disi.next };
-                    }
-                }
+            SubScorers::SQ(scan) => scan.score_max(tie_breaker_multiplier),
+            SubScorers::SBQ(window) => {
+                window.score_max + (window.score_sum - window.score_max) * tie_breaker_multiplier
             }
         }
-
-        score_max + (score_sum - score_max) * tie_breaker_multiplier
     }
 
     fn doc_id(&self) -> DocId {
         match self {
-            SubScorers::SQ(sq) => sq.curr_doc,
-            SubScorers::SBQ(sbq) => sbq.curr_doc,
-            SubScorers::DPQ(dbq) => dbq.peek().doc(),
+            SubScorers::SQ(scan) => scan.curr_doc,
+            SubScorers::SBQ(window) => window.curr_doc,
         }
     }
 
     fn next(&mut self, min_should_match: i32) -> DocId {
         match self {
-            SubScorers::SQ(sq) => {
-                loop {
-                    if sq.curr_doc == NO_MORE_DOCS {
-                        return sq.curr_doc;
-                    }
-
-                    // curr_doc begin with -1
-                    let curr_doc = sq.curr_doc;
-                    let mut min_doc = NO_MORE_DOCS;
-                    for s in sq.scorers.iter_mut() {
-                        if s.doc_id() == curr_doc {
-                            s.next();
-                        }
-
-                        min_doc = min_doc.min(s.doc_id());
-                    }
-                    sq.curr_doc = min_doc;
-
-                    if min_should_match > DEFAULT_MIN_SHOULD_MATCH {
-                        let mut should_count = 0;
-
-                        for s in sq.scorers.iter_mut() {
-                            if s.doc_id() == min_doc {
-                                should_count += 1;
-                            }
-                        }
-
-                        if should_count < min_should_match {
-                            continue;
-                        }
-                    }
-
-                    return sq.curr_doc;
-                }
-            }
-            SubScorers::SBQ(sbq) => {
-                if sbq.next_buffered() {
-                    return sbq.curr_doc;
-                }
-                if !sbq.refill() {
-                    sbq.curr_doc = NO_MORE_DOCS;
-                    return sbq.curr_doc;
-                }
-                if !sbq.next_buffered() {
-                    sbq.curr_doc = NO_MORE_DOCS;
-                    return sbq.curr_doc;
-                }
-
-                sbq.curr_doc
-            }
-            SubScorers::DPQ(dbq) => {
-                // reset with -1, @posting_reader.rs#1208
-                let doc = dbq.peek().doc();
-
-                loop {
-                    dbq.peek_mut().next();
-                    if dbq.peek().doc() != doc {
-                        break;
-                    }
-                }
-
-                dbq.peek().doc()
-            }
+            SubScorers::SQ(scan) => scan.next(min_should_match),
+            SubScorers::SBQ(window) => window.next(),
         }
     }
 
     fn advance(&mut self, target: DocId, min_should_match: i32) -> DocId {
         match self {
-            SubScorers::SQ(sq) => {
-                let mut curr_target = target;
-
-                if sq.curr_doc == NO_MORE_DOCS {
-                    return sq.curr_doc;
-                }
-
-                loop {
-                    let mut min_doc = NO_MORE_DOCS;
-                    for s in sq.scorers.iter_mut() {
-                        if s.doc_id() < curr_target {
-                            s.advance(curr_target);
-                        }
-
-                        min_doc = min_doc.min(s.doc_id());
-                    }
-                    sq.curr_doc = min_doc;
-
-                    if sq.curr_doc == NO_MORE_DOCS {
-                        return sq.curr_doc;
-                    }
-
-                    if min_should_match > DEFAULT_MIN_SHOULD_MATCH {
-                        let mut should_count = 0;
-
-                        for s in sq.scorers.iter_mut() {
-                            if s.doc_id() == min_doc {
-                                should_count += 1;
-                            }
-                        }
-
-                        if should_count < min_should_match {
-                            curr_target = NO_MORE_DOCS.min(min_doc + 1);
-                            continue;
-                        }
-                    }
-
-                    return sq.curr_doc;
-                }
-            }
-            SubScorers::SBQ(sbq) => {
-                let gap = target - sbq.buffer.offset;
-                if sbq.buffer.cursor < HORIZON_NUM_TINY_BITSETS && gap < HORIZON as i32 {
-                    // Our value is within the buffered horizon.
-
-                    // Skipping to  corresponding bucket.
-                    let new_cursor = gap as usize / 64;
-                    if new_cursor > sbq.buffer.cursor {
-                        for obsolete_tinyset in &mut sbq.buffer.docs[sbq.buffer.cursor..new_cursor]
-                        {
-                            obsolete_tinyset.clear();
-                        }
-                        sbq.buffer.scores_sum[sbq.buffer.cursor * 64..new_cursor * 64].fill(0.0);
-                        sbq.buffer.scores_max[sbq.buffer.cursor * 64..new_cursor * 64]
-                            .fill(f64::NEG_INFINITY);
-                        sbq.buffer.cursor = new_cursor;
-                    }
-
-                    // Advancing until we reach the end of the bucket
-                    // or we reach a doc greater or equal to the target.
-                    let mut doc = self.doc_id();
-                    while doc < target {
-                        doc = self.next(1);
-                    }
-
-                    doc
-                } else {
-                    // clear the buffered info.
-                    if sbq.buffer.cursor < HORIZON_NUM_TINY_BITSETS {
-                        sbq.buffer.docs.fill(TinySet::empty());
-                        sbq.buffer.scores_sum.fill(0.0);
-                        sbq.buffer.scores_max.fill(f64::NEG_INFINITY);
-                        // drop the buffer
-                        sbq.buffer.cursor = HORIZON_NUM_TINY_BITSETS;
-                    }
-
-                    let mut min_doc = NO_MORE_DOCS;
-                    for s in sbq.scorers.iter_mut() {
-                        if s.doc_id() < target {
-                            s.advance(target);
-                        }
-
-                        min_doc = min_doc.min(s.doc_id());
-                    }
-                    sbq.curr_doc = min_doc;
-
-                    if sbq.curr_doc == NO_MORE_DOCS {
-                        return sbq.curr_doc;
-                    }
-
-                    sbq.score_sum = 0.0;
-                    sbq.score_max = f64::NEG_INFINITY;
-                    for s in sbq.scorers.iter_mut() {
-                        if s.doc_id() == sbq.curr_doc {
-                            let score = s.score();
-                            sbq.score_sum += score;
-                            sbq.score_max = sbq.score_max.max(score);
-
-                            s.advance(sbq.curr_doc + 1);
-                        }
-                    }
-
-                    return sbq.curr_doc;
-                }
-            }
-            SubScorers::DPQ(dbq) => {
-                loop {
-                    dbq.peek_mut().advance(target);
-                    if dbq.peek().doc() >= target {
-                        break;
-                    }
-                }
-
-                dbq.peek().doc()
-            }
+            SubScorers::SQ(scan) => scan.advance(target, min_should_match),
+            SubScorers::SBQ(window) => window.advance(target),
         }
     }
 }
 
-// beats the current implement version of DisiPriorityQueue
+/// Linear scan used when `min_should_match > 1`. Matching is cheaper than the
+/// 4096-doc window once documents must hit several clauses, and scoring stays
+/// lazy until `score()` is requested.
 pub struct SimpleQueue<T: Scorer> {
     scorers: Vec<T>,
     curr_doc: DocId,
@@ -437,6 +205,107 @@ impl<T: Scorer> SimpleQueue<T> {
             curr_doc,
         }
     }
+
+    fn score_sum(&mut self) -> f64 {
+        if self.curr_doc < 0 {
+            return 0.0;
+        }
+        let doc = self.curr_doc;
+        let mut score = 0.0;
+        for scorer in &mut self.scorers {
+            if scorer.doc_id() < doc {
+                scorer.advance(doc);
+            }
+            if scorer.doc_id() == doc {
+                score += scorer.score();
+            }
+        }
+        score
+    }
+
+    fn score_max(&mut self, tie_breaker_multiplier: f64) -> f64 {
+        if self.curr_doc < 0 {
+            return 0.0;
+        }
+        let doc = self.curr_doc;
+        let mut score_sum = 0.0;
+        let mut score_max = f64::NEG_INFINITY;
+        for scorer in &mut self.scorers {
+            if scorer.doc_id() < doc {
+                scorer.advance(doc);
+            }
+            if scorer.doc_id() == doc {
+                let sub_score = scorer.score();
+                score_sum += sub_score;
+                score_max = score_max.max(sub_score);
+            }
+        }
+        score_max + (score_sum - score_max) * tie_breaker_multiplier
+    }
+
+    fn matches_min_should(&self, doc: DocId, min_should_match: i32) -> bool {
+        if min_should_match <= DEFAULT_MIN_SHOULD_MATCH {
+            return true;
+        }
+        let mut matched = 0;
+        for scorer in &self.scorers {
+            if scorer.doc_id() == doc {
+                matched += 1;
+                if matched >= min_should_match {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn min_doc(&self) -> DocId {
+        let mut min_doc = NO_MORE_DOCS;
+        for scorer in &self.scorers {
+            min_doc = min_doc.min(scorer.doc_id());
+        }
+        min_doc
+    }
+
+    fn next(&mut self, min_should_match: i32) -> DocId {
+        if self.curr_doc == NO_MORE_DOCS {
+            return self.curr_doc;
+        }
+        loop {
+            let curr_doc = self.curr_doc;
+            for scorer in &mut self.scorers {
+                if scorer.doc_id() == curr_doc {
+                    scorer.next();
+                }
+            }
+            self.curr_doc = self.min_doc();
+            if self.curr_doc == NO_MORE_DOCS {
+                return self.curr_doc;
+            }
+            if self.matches_min_should(self.curr_doc, min_should_match) {
+                return self.curr_doc;
+            }
+        }
+    }
+
+    fn advance(&mut self, target: DocId, min_should_match: i32) -> DocId {
+        if self.curr_doc == NO_MORE_DOCS {
+            return self.curr_doc;
+        }
+        for scorer in &mut self.scorers {
+            if scorer.doc_id() < target {
+                scorer.advance(target);
+            }
+        }
+        self.curr_doc = self.min_doc();
+        if self.curr_doc == NO_MORE_DOCS {
+            return self.curr_doc;
+        }
+        if self.curr_doc < target || !self.matches_min_should(self.curr_doc, min_should_match) {
+            return self.next(min_should_match);
+        }
+        self.curr_doc
+    }
 }
 
 const HORIZON_NUM_TINY_BITSETS: usize = 64;
@@ -445,24 +314,27 @@ const HORIZON: u32 = 64u32 * HORIZON_NUM_TINY_BITSETS as u32;
 struct BlockBuffer {
     cursor: usize,
     offset: DocId,
-
     docs: Box<[TinySet; HORIZON_NUM_TINY_BITSETS]>,
     scores_sum: Box<[f64; HORIZON as usize]>,
     scores_max: Box<[f64; HORIZON as usize]>,
 }
 
-// try bitset
+/// Windowed union used for disjunctions with `min_should_match <= 1`.
 pub struct SimpleBitSet<T: Scorer> {
     scorers: Vec<T>,
     curr_doc: DocId,
     score_sum: f64,
     score_max: f64,
-
+    needs_scores: bool,
     buffer: BlockBuffer,
 }
 
 impl<T: Scorer> SimpleBitSet<T> {
     pub fn new(children: Vec<T>) -> SimpleBitSet<T> {
+        Self::with_needs_scores(children, true)
+    }
+
+    pub fn with_needs_scores(children: Vec<T>, needs_scores: bool) -> SimpleBitSet<T> {
         let mut curr_doc = NO_MORE_DOCS;
         for s in children.iter() {
             curr_doc = curr_doc.min(s.doc_id());
@@ -473,7 +345,7 @@ impl<T: Scorer> SimpleBitSet<T> {
             curr_doc,
             score_sum: 0.0,
             score_max: f64::NEG_INFINITY,
-
+            needs_scores,
             buffer: BlockBuffer {
                 cursor: HORIZON_NUM_TINY_BITSETS,
                 offset: 0,
@@ -490,7 +362,6 @@ impl<T: Scorer> SimpleBitSet<T> {
                 if s.doc_id() >= self.buffer.offset {
                     break;
                 }
-
                 s.next();
             }
         }
@@ -516,17 +387,17 @@ impl<T: Scorer> SimpleBitSet<T> {
                         break;
                     }
 
-                    // add this document
                     let delta = doc_id - min_doc;
                     self.buffer.docs[(delta / 64) as usize].insert_mut(delta as u32 % 64u32);
 
-                    let score = s.score();
-                    self.buffer.scores_sum[delta as usize] += score;
-                    self.buffer.scores_max[delta as usize] =
-                        self.buffer.scores_max[delta as usize].max(score);
+                    if self.needs_scores {
+                        let score = s.score();
+                        self.buffer.scores_sum[delta as usize] += score;
+                        self.buffer.scores_max[delta as usize] =
+                            self.buffer.scores_max[delta as usize].max(score);
+                    }
 
                     if s.next() == NO_MORE_DOCS {
-                        // remove the docset, it has been entirely consumed.
                         predicates[i] = true;
                         break;
                     }
@@ -564,6 +435,78 @@ impl<T: Scorer> SimpleBitSet<T> {
         }
         false
     }
+
+    fn next(&mut self) -> DocId {
+        if self.next_buffered() {
+            return self.curr_doc;
+        }
+        if !self.refill() {
+            self.curr_doc = NO_MORE_DOCS;
+            return self.curr_doc;
+        }
+        if !self.next_buffered() {
+            self.curr_doc = NO_MORE_DOCS;
+            return self.curr_doc;
+        }
+        self.curr_doc
+    }
+
+    fn advance(&mut self, target: DocId) -> DocId {
+        let gap = target - self.buffer.offset;
+        if self.buffer.cursor < HORIZON_NUM_TINY_BITSETS && gap < HORIZON as i32 {
+            let new_cursor = gap as usize / 64;
+            if new_cursor > self.buffer.cursor {
+                for obsolete_tinyset in &mut self.buffer.docs[self.buffer.cursor..new_cursor] {
+                    obsolete_tinyset.clear();
+                }
+                self.buffer.scores_sum[self.buffer.cursor * 64..new_cursor * 64].fill(0.0);
+                self.buffer.scores_max[self.buffer.cursor * 64..new_cursor * 64]
+                    .fill(f64::NEG_INFINITY);
+                self.buffer.cursor = new_cursor;
+            }
+
+            let mut doc = self.curr_doc;
+            while doc < target {
+                doc = self.next();
+            }
+            doc
+        } else {
+            if self.buffer.cursor < HORIZON_NUM_TINY_BITSETS {
+                self.buffer.docs.fill(TinySet::empty());
+                self.buffer.scores_sum.fill(0.0);
+                self.buffer.scores_max.fill(f64::NEG_INFINITY);
+                self.buffer.cursor = HORIZON_NUM_TINY_BITSETS;
+            }
+
+            let mut min_doc = NO_MORE_DOCS;
+            for s in self.scorers.iter_mut() {
+                if s.doc_id() < target {
+                    s.advance(target);
+                }
+                min_doc = min_doc.min(s.doc_id());
+            }
+            self.curr_doc = min_doc;
+
+            if self.curr_doc == NO_MORE_DOCS {
+                return self.curr_doc;
+            }
+
+            self.score_sum = 0.0;
+            self.score_max = f64::NEG_INFINITY;
+            for s in self.scorers.iter_mut() {
+                if s.doc_id() == self.curr_doc {
+                    if self.needs_scores {
+                        let score = s.score();
+                        self.score_sum += score;
+                        self.score_max = self.score_max.max(score);
+                    }
+                    s.advance(self.curr_doc + 1);
+                }
+            }
+
+            self.curr_doc
+        }
+    }
 }
 
 #[cfg(test)]
@@ -598,7 +541,7 @@ mod tests {
 
             let mut scorer = DisjunctionSumScorer::new(vec![s1, s2], true, 2);
             assert_eq!(scorer.doc_id(), -1);
-            assert_eq!(scorer.score(), -2.0);
+            assert_eq!(scorer.score(), 0.0);
             assert_eq!(scorer.next(), 3);
             assert_eq!(scorer.score(), 6.0);
             assert_eq!(scorer.next(), 4);
@@ -653,7 +596,7 @@ mod tests {
             let mut scorer =
                 DisjunctionSumScorer::new(vec![s1, s2, s3, s4, s5, s6, s7, s8, s9, s10], true, 3);
             assert_eq!(scorer.doc_id(), -1);
-            assert_eq!(-10.0, scorer.score());
+            assert_eq!(scorer.score(), 0.0);
             assert_eq!(scorer.next(), 1);
             assert_eq!(3.0, scorer.score());
             assert_eq!(scorer.next(), 2);
@@ -663,5 +606,39 @@ mod tests {
 
             assert_eq!(scorer.next(), NO_MORE_DOCS);
         }
+    }
+
+    #[test]
+    fn test_non_scoring_window_union() {
+        let scorers = vec![
+            create_mock_scorer(vec![1, 4, 9]),
+            create_mock_scorer(vec![2, 4, 8]),
+            create_mock_scorer(vec![3, 8, 9]),
+        ];
+        let mut scorer = DisjunctionSumScorer::new(scorers, false, 1);
+        let mut docs = Vec::new();
+        loop {
+            let doc = scorer.next();
+            if doc == NO_MORE_DOCS {
+                break;
+            }
+            docs.push(doc);
+        }
+        assert_eq!(docs, vec![1, 2, 3, 4, 8, 9]);
+        assert_eq!(scorer.score(), 0.0);
+    }
+
+    #[test]
+    fn test_min_should_match_advance() {
+        let s1 = create_mock_scorer(vec![1, 3, 5, 8]);
+        let s2 = create_mock_scorer(vec![2, 3, 6, 8]);
+        let s3 = create_mock_scorer(vec![3, 7, 8]);
+
+        let mut scorer = DisjunctionSumScorer::new(vec![s1, s2, s3], true, 2);
+        assert_eq!(scorer.next(), 3);
+        assert_eq!(scorer.score(), 9.0);
+        assert_eq!(scorer.advance(8), 8);
+        assert_eq!(scorer.score(), 24.0);
+        assert_eq!(scorer.next(), NO_MORE_DOCS);
     }
 }
