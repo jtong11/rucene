@@ -190,6 +190,25 @@ impl<C: Codec> BooleanWeight<C> {
         let weight_strs: Vec<String> = weights.iter().map(|q| format!("{}", q)).collect();
         weight_strs.join(", ")
     }
+
+    fn should_scorer(
+        mut scorers: Vec<Box<dyn Scorer>>,
+        needs_scores: bool,
+        min_should_match: i32,
+    ) -> Option<Box<dyn Scorer>> {
+        match scorers.len() {
+            0 => None,
+            1 if min_should_match <= 1 => Some(scorers.remove(0)),
+            n if min_should_match > 1 && min_should_match as usize == n => {
+                Some(Box::new(ConjunctionScorer::new(scorers)))
+            }
+            _ => Some(Box::new(DisjunctionSumScorer::new(
+                scorers,
+                needs_scores,
+                min_should_match,
+            ))),
+        }
+    }
 }
 
 impl<C: Codec> Weight<C> for BooleanWeight<C> {
@@ -221,15 +240,14 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
                     scorers.push(scorer);
                 }
             }
-            match scorers.len() {
-                0 => None,
-                // min_should_match
-                // 1 => Some(scorers.remove(0)),
-                _ => Some(Box::new(DisjunctionSumScorer::new(
-                    scorers,
-                    self.needs_scores,
-                    self.min_should_match,
-                ))),
+            if must_scorer.is_none()
+                && !self.should_weights.is_empty()
+                && self.min_should_match > 0
+                && (scorers.len() as i32) < self.min_should_match
+            {
+                None
+            } else {
+                Self::should_scorer(scorers, self.needs_scores, self.min_should_match)
             }
         };
         let must_not_scorer: Option<Box<dyn Scorer>> = {
@@ -242,11 +260,7 @@ impl<C: Codec> Weight<C> for BooleanWeight<C> {
             match scorers.len() {
                 0 => None,
                 1 => Some(scorers.remove(0)),
-                _ => Some(Box::new(DisjunctionSumScorer::new(
-                    scorers,
-                    false,
-                    self.min_should_match,
-                ))),
+                _ => Some(Box::new(DisjunctionSumScorer::new(scorers, false, 1))),
             }
         };
 
